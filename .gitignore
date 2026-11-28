@@ -1,0 +1,53 @@
+# JavaScript dependencies and package-manager output
+node_modules/
+.pnpm-store/
+
+# Expo, React Native, and build output
+.expo/
+.expo-shared/
+dist/
+build/
+web-build/
+coverage/
+.turbo/
+.next/
+.gradle/
+android/.gradle/
+ios/Pods/
+*.tsbuildinfo
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.cer
+credentials.json
+service-account*.json
+
+# Supabase local artifacts (not migrations or seed files)
+supabase/.temp/
+supabase/.branches/
+
+# Logs, temporary files, and editor/OS artifacts
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*.tmp
+
+# Keep lockfiles, source, migrations, and reviewed example environment files tracked.
