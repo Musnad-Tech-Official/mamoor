@@ -4,7 +4,7 @@ Mamoor is a cross-platform, multi-mosque management platform for Quran memorizat
 
 ## Project status
 
-Repository foundation only. No runnable application, database, deployed service, or executable CI pipeline exists at this stage. The approved system baseline is documentary; feasibility, security, performance, and release tests remain to be carried out under their respective tasks.
+A minimal Expo Universal application foundation and shared workspace configuration are available. No product features, database, deployed service, or permanent CI pipeline exist at this stage. The approved system baseline is documentary; feasibility, security, performance, and release tests remain to be carried out under their respective tasks.
 
 ## Approved technical direction
 
@@ -14,7 +14,30 @@ Repository foundation only. No runnable application, database, deployed service,
 - GitHub Actions for controlled verification and builds. Hosting and distribution remain conditional on verified free-tier feasibility and approval.
 - Arabic-first RTL experience with light, dark, and system themes.
 
-Exact dependency versions and setup commands will be established by authorized foundation tasks. No installation, build, or run command is available yet.
+## Development setup
+
+Use Node.js 22.23.5 and pnpm 11.29.0. From the repository root:
+
+```sh
+node --version
+npm install --global pnpm@11.29.0
+pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+pnpm run typecheck
+pnpm run lint
+pnpm run format:check
+```
+
+Start the development server with `pnpm --filter @mamoor/universal start`, or use the workspace's `web`, `android`, or `ios` scripts. Native execution requires compatible local tooling and a compatible Expo client/development build. No device or native binary verification is claimed.
+
+For dependency and configuration checks:
+
+```sh
+pnpm --filter @mamoor/universal exec expo install --check
+pnpm --filter @mamoor/universal run doctor
+pnpm --filter @mamoor/universal exec expo export --platform web
+```
+
+The application uses Expo SDK 57, Expo Router, and a minimal placeholder screen importing the shared `@mamoor/config` package. Android and iOS JavaScript bundle exports are foundation checks, not signed native builds or release artifacts. Use synthetic data only.
 
 ## Engineering workflow
 
