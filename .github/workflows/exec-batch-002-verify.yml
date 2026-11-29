@@ -1,0 +1,54 @@
+name: EXEC-BATCH-002 temporary environment diagnostic
+on:
+  push:
+    branches: ['batch/EXEC-BATCH-002']
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Probe pinned toolchain and browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          test "$(node --version)" = v22.23.5
+          npm ping
+          npm view pnpm@11.29.0 version license engines --json
+          test "$(npm exec --yes --ignore-scripts --package=pnpm@11.29.0 -- pnpm --version)" = 11.29.0
+          PW="$(npm view playwright version)"
+          [[ "$PW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm view "playwright@$PW" version license engines dist.integrity --json
+          test "$(npm view "playwright@$PW" license)" = Apache-2.0
+          mkdir -p "$RUNNER_TEMP/browser-probe"
+          npm install --prefix "$RUNNER_TEMP/browser-probe" --ignore-scripts --save-exact "playwright@$PW"
+          CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          "$CHROME" --version
+          export CHROME
+          cd "$RUNNER_TEMP/browser-probe"
+          node <<'NODE'
+          const { chromium } = require('playwright');
+          const fs = require('node:fs');
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
+            try {
+              const page = await browser.newPage();
+              await page.setContent('<html lang="ar" dir="rtl"><body><button>اختبار معمور</button><p>Browser diagnostic only</p></body></html>');
+              if (await page.getByRole('button').textContent() !== 'اختبار معمور') throw Error('Synthetic browser probe failed');
+              await page.getByRole('button').focus();
+              if (!await page.getByRole('button').evaluate(el => el === document.activeElement)) throw Error('Focus failed');
+              const evidence = { node: process.version, playwright: require('playwright/package.json').version, browser: browser.version(), syntheticContent: true, focus: true };
+              console.log('BROWSER_PROBE_PASS ' + JSON.stringify(evidence));
+              fs.writeFileSync('diagnostic.json', JSON.stringify(evidence, null, 2));
+            } finally { await browser.close(); }
+          })().catch(e => { console.error(e); process.exitCode = 1; });
+          NODE
+      - name: Upload bounded diagnostic evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exec-batch-002-diagnostic
+          path: ${{ runner.temp }}/browser-probe/diagnostic.json
+          retention-days: 1
+          if-no-files-found: error
