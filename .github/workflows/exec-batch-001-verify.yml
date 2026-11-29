@@ -28,6 +28,10 @@ jobs:
           git fetch --depth 1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          for spec in react-native-reanimated@4.5.1 react-native-worklets@0.10.1 @react-native/metro-config@0.86.3; do
+            npm view "$spec" version license engines peerDependencies --json
+            test "$(npm view "$spec" license)" = MIT
+          done
           pnpm install --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           pnpm run typecheck
