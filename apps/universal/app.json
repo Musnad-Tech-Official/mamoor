@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "Mamoor",
+    "slug": "mamoor",
+    "version": "0.0.0",
+    "scheme": "mamoor",
+    "orientation": "default",
+    "platforms": ["android", "ios", "web"],
+    "plugins": ["expo-router"],
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "experiments": {
+      "autolinkingModuleResolution": true
+    }
+  }
+}

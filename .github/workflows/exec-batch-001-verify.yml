@@ -7,11 +7,14 @@ on:
       - .github/workflows/exec-batch-001-verify.yml
 permissions: {}
 jobs:
-  monorepo:
+  universal:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_DOTENV: '1'
     steps:
-      - name: Install pinned toolchain and verify workspace
+      - name: Install and verify universal application
         shell: bash
         run: |
           set -euo pipefail
@@ -25,29 +28,36 @@ jobs:
           git fetch --depth 1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          npm view eslint@10.16.0 version license engines deprecated --json
-          for spec in eslint@10.16.0 @eslint/js@10.0.1 typescript-eslint@8.74.0 eslint-plugin-react-hooks@7.1.1; do
-            npm view "$spec" version license engines peerDependencies deprecated --json
-            test "$(npm view "$spec" license)" = MIT
-          done
           pnpm install --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          test -s pnpm-lock.yaml
-          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           pnpm run typecheck
           pnpm run lint
           pnpm run format:check
+          pnpm --filter @mamoor/universal exec expo config --type public --json > "$RUNNER_TEMP/expo-config.json"
+          pnpm --filter @mamoor/universal exec expo install --check
+          pnpm --filter @mamoor/universal run doctor
+          for platform in android ios; do
+            pnpm --filter @mamoor/universal exec expo export --platform "$platform" --no-bytecode --output-dir "$RUNNER_TEMP/export-$platform" --max-workers 2
+            test "$(find "$RUNNER_TEMP/export-$platform" -name '*.js' -size +0c | wc -l)" -gt 0
+            echo "PLATFORM_EXPORT_PASS $platform"
+          done
+          pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-web" --max-workers 2
+          test -s "$RUNNER_TEMP/export-web/index.html"
+          test "$(find "$RUNNER_TEMP/export-web" -name '*.js' -size +0c | wc -l)" -gt 0
+          echo "PLATFORM_EXPORT_PASS web"
           pnpm licenses list --json > "$RUNNER_TEMP/licenses.json"
           echo "LOCK_GIT_SHA $(git hash-object pnpm-lock.yaml)"
           echo "LOCK_SHA256 $(sha256sum pnpm-lock.yaml | cut -d ' ' -f 1)"
           base64 -w 512 pnpm-lock.yaml | sed 's/^/LOCK_B64 /'
           cp pnpm-lock.yaml "$RUNNER_TEMP/pnpm-lock.yaml"
-          echo "TASK-005 workspace checks completed after format correction"
-      - name: Upload generated lockfile and license inventory
+          echo "TASK-006 platform checks completed"
+      - name: Upload public-safe evidence (no bundles)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: task-005-workspace-evidence
+          name: task-006-universal-evidence
           path: |
             ${{ runner.temp }}/pnpm-lock.yaml
             ${{ runner.temp }}/licenses.json
+            ${{ runner.temp }}/expo-config.json
           retention-days: 1
           if-no-files-found: error
