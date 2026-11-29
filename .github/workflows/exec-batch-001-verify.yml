@@ -37,16 +37,19 @@ jobs:
           console.log('EXPO_TEMPLATE '+JSON.stringify(t));
           const dep=t.dependencies, dev=t.devDependencies;
           const wanted=['expo','react','react-dom','react-native','react-native-web','expo-router','react-native-safe-area-context','react-native-screens','expo-linking','expo-constants','expo-status-bar'];
-          const tools=['typescript','@types/react','eslint','eslint-config-expo'];
+          const tools=['typescript','@types/react'];
           const specs=Object.fromEntries(wanted.map(k=>[k,dep[k]]));
           for(const k of tools) specs[k]=dev[k];
+          specs['eslint-config-expo']='latest';
+          specs.eslint='9';
           specs.prettier='3';
           specs['expo-doctor']='latest';
           const records={};
+          specs['@expo/metro-runtime']='~57.0.19';
           for(const [name,range] of Object.entries(specs)){
             if(!range)throw Error('Template missing '+name);
             const version=stable(view(name+'@'+range,'version'));
-            const info=view(name+'@'+version,'version','license','engines','peerDependencies');
+            const info=view(name+'@'+version,'version','license','engines','peerDependencies','peerDependenciesMeta');
             if(!info.license)throw Error('Missing license for '+name);
             records[name]={...info,range};
             console.log('PACKAGE_METADATA '+JSON.stringify({name,...records[name]}));
