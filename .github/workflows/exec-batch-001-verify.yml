@@ -54,7 +54,7 @@ jobs:
           echo "LOCK_SHA256 $(sha256sum pnpm-lock.yaml | cut -d ' ' -f 1)"
           base64 -w 512 pnpm-lock.yaml | sed 's/^/LOCK_B64 /'
           cp pnpm-lock.yaml "$RUNNER_TEMP/pnpm-lock.yaml"
-          echo "TASK-006 platform checks completed"
+          echo "TASK-006 platform checks completed after format correction"
       - name: Upload public-safe evidence (no bundles)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
