@@ -1,8 +1,7 @@
-import { createRequire } from 'node:module';
+import js from '@eslint/js';
 import { defineConfig } from 'eslint/config';
-
-const require = createRequire(import.meta.url);
-const expoConfig = require('eslint-config-expo/flat');
+import reactHooks from 'eslint-plugin-react-hooks';
+import tseslint from 'typescript-eslint';
 
 export default defineConfig([
   {
@@ -14,5 +13,14 @@ export default defineConfig([
       '.github/**',
     ],
   },
-  expoConfig,
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ['**/*.tsx', '**/*.ts'],
+    plugins: { 'react-hooks': reactHooks },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'error',
+    },
+  },
 ]);
