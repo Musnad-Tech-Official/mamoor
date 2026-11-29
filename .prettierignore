@@ -1,0 +1,9 @@
+.aces/
+.github/
+AGENTS.md
+README.md
+pnpm-lock.yaml
+node_modules/
+**/node_modules/
+**/.expo/
+**/dist/
