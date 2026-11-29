@@ -1,0 +1,23 @@
+name: EXEC-BATCH-001 temporary verification
+on:
+  push:
+    branches:
+      - batch/EXEC-BATCH-001
+    paths:
+      - .github/workflows/exec-batch-001-verify.yml
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check toolchain and public package registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          if command -v pnpm >/dev/null; then pnpm --version; else echo "pnpm not preinstalled"; fi
+          npm ping --registry=https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=20000
+          npm view pnpm version --registry=https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=20000
+          echo "EXEC-BATCH-001 diagnostic completed"
