@@ -25,7 +25,10 @@ jobs:
           git fetch --depth 1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          pnpm install --no-frozen-lockfile --ignore-scripts
+          npm view eslint@10.16.0 version license engines deprecated --json
+          npm view eslint-config-expo@57.0.2 peerDependencies dependencies --json
+          test "$(npm view eslint@10.16.0 license)" = MIT
+          pnpm install --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
           test -s pnpm-lock.yaml
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm run typecheck
