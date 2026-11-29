@@ -7,17 +7,50 @@ on:
       - .github/workflows/exec-batch-001-verify.yml
 permissions: {}
 jobs:
-  diagnostic:
+  toolchain:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - name: Check toolchain and public package registry
+      - name: Resolve and verify stable toolchain
         shell: bash
         run: |
           set -euo pipefail
-          node --version
+          test "$(node --version)" = v22.23.5
           npm --version
-          if command -v pnpm >/dev/null; then pnpm --version; else echo "pnpm not preinstalled"; fi
           npm ping --registry=https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=20000
-          npm view pnpm version --registry=https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=20000
-          echo "EXEC-BATCH-001 diagnostic completed"
+          npm view pnpm@11.29.0 version license engines --json
+          npm exec --yes --ignore-scripts --package=pnpm@11.29.0 -- pnpm --version
+          export npm_config_registry=https://registry.npmjs.org
+          export npm_config_fetch_retries=1
+          export npm_config_fetch_timeout=20000
+          node <<'NODE'
+          const {execFileSync}=require('node:child_process');
+          const view=(p,...fields)=>JSON.parse(execFileSync('npm',['view',p,...fields,'--json'],{encoding:'utf8',timeout:35000}));
+          function stable(x){
+            const versions=(Array.isArray(x)?x:[x]).filter(v=>typeof v==='string'&&/^\d+\.\d+\.\d+$/.test(v));
+            versions.sort((a,b)=>{let A=a.split('.').map(Number),B=b.split('.').map(Number);return A[0]-B[0]||A[1]-B[1]||A[2]-B[2]});
+            if(!versions.length)throw Error('No stable release');
+            return versions.at(-1);
+          }
+          const templateVersion=stable(view('expo-template-default@57','version'));
+          const t=view('expo-template-default@'+templateVersion,'version','dependencies','devDependencies','license');
+          console.log('EXPO_TEMPLATE '+JSON.stringify(t));
+          const dep=t.dependencies, dev=t.devDependencies;
+          const wanted=['expo','react','react-dom','react-native','react-native-web','expo-router','react-native-safe-area-context','react-native-screens','expo-linking','expo-constants','expo-status-bar'];
+          const tools=['typescript','@types/react','eslint','eslint-config-expo'];
+          const specs=Object.fromEntries(wanted.map(k=>[k,dep[k]]));
+          for(const k of tools) specs[k]=dev[k];
+          specs.prettier='3';
+          specs['expo-doctor']='latest';
+          const records={};
+          for(const [name,range] of Object.entries(specs)){
+            if(!range)throw Error('Template missing '+name);
+            const version=stable(view(name+'@'+range,'version'));
+            const info=view(name+'@'+version,'version','license','engines','peerDependencies');
+            if(!info.license)throw Error('Missing license for '+name);
+            records[name]={...info,range};
+            console.log('PACKAGE_METADATA '+JSON.stringify({name,...records[name]}));
+          }
+          if(!records.expo.version.startsWith('57.')||!records['react-native'].version.startsWith('0.86.')||records.react.version!=='19.2.3'||!records['react-native-web'].version.startsWith('0.21.'))throw Error('SDK compatibility mismatch');
+          console.log('TOOLCHAIN_INVENTORY '+JSON.stringify({node:process.version,pnpm:'11.29.0',templateVersion,packages:records}));
+          NODE
