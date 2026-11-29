@@ -7,64 +7,42 @@ on:
       - .github/workflows/exec-batch-001-verify.yml
 permissions: {}
 jobs:
-  toolchain:
+  monorepo:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
-      - name: Resolve and verify stable toolchain
+      - name: Install pinned toolchain and verify workspace
         shell: bash
         run: |
           set -euo pipefail
           test "$(node --version)" = v22.23.5
-          npm --version
-          npm ping --registry=https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=20000
-          npm view pnpm@11.29.0 version license engines --json
-          npm exec --yes --ignore-scripts --package=pnpm@11.29.0 -- pnpm --version
-          export npm_config_registry=https://registry.npmjs.org
-          export npm_config_fetch_retries=1
-          export npm_config_fetch_timeout=20000
-          node <<'NODE'
-          const {execFileSync}=require('node:child_process');
-          const view=(p,...fields)=>JSON.parse(execFileSync('npm',['view',p,...fields,'--json'],{encoding:'utf8',timeout:35000}));
-          function stable(x){
-            const versions=(Array.isArray(x)?x:[x]).filter(v=>typeof v==='string'&&/^\d+\.\d+\.\d+$/.test(v));
-            versions.sort((a,b)=>{let A=a.split('.').map(Number),B=b.split('.').map(Number);return A[0]-B[0]||A[1]-B[1]||A[2]-B[2]});
-            if(!versions.length)throw Error('No stable release');
-            return versions.at(-1);
-          }
-          const templateVersion=stable(view('expo-template-default@57','version'));
-          const t=view('expo-template-default@'+templateVersion,'version','dependencies','devDependencies','license');
-          console.log('EXPO_TEMPLATE '+JSON.stringify(t));
-          const dep=t.dependencies, dev=t.devDependencies;
-          const wanted=['expo','react','react-dom','react-native','react-native-web','expo-router','react-native-safe-area-context','react-native-screens','expo-linking','expo-constants','expo-status-bar'];
-          const tools=['typescript','@types/react'];
-          const specs=Object.fromEntries(wanted.map(k=>[k,dep[k]]));
-          for(const k of tools) specs[k]=dev[k];
-          specs['eslint-config-expo']='57';
-          specs.eslint='9';
-          specs.prettier='3';
-          specs['expo-doctor']='latest';
-          const records={};
-          specs['@expo/metro-runtime']='~57.0.19';
-          specs['@expo/log-box']='~57.0.5';
-          for(const [name,range] of Object.entries(specs)){
-            if(!range)throw Error('Template missing '+name);
-            const version=stable(view(name+'@'+range,'version'));
-            const info=view(name+'@'+version,'version','license','engines','peerDependencies','peerDependenciesMeta');
-            if(!info.license)throw Error('Missing license for '+name);
-            records[name]={...info,range};
-            console.log('PACKAGE_METADATA '+JSON.stringify({name,...records[name]}));
-          }
-          if(!records.expo.version.startsWith('57.')||!records['react-native'].version.startsWith('0.86.')||records.react.version!=='19.2.3'||!records['react-native-web'].version.startsWith('0.21.'))throw Error('SDK compatibility mismatch');
-          const pnpmInfo=view('pnpm@11.29.0','version','license','engines');
-          const inventory={node:process.version,pnpm:pnpmInfo,templateVersion,packages:records};
-          require('node:fs').writeFileSync('toolchain-inventory.json',JSON.stringify(inventory,null,2)+'\n');
-          console.log('TOOLCHAIN_INVENTORY '+JSON.stringify(inventory));
-          NODE
-      - name: Upload public-safe toolchain inventory
+          npm install --prefix "$RUNNER_TEMP/mamoor-toolchain" --ignore-scripts --no-audit --no-fund pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-toolchain/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          git init repo
+          cd repo
+          git remote add origin https://github.com/Musnad-Tech-Official/mamoor.git
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          pnpm install --no-frozen-lockfile --ignore-scripts
+          test -s pnpm-lock.yaml
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run format:check
+          pnpm licenses list --json > "$RUNNER_TEMP/licenses.json"
+          echo "LOCK_GIT_SHA $(git hash-object pnpm-lock.yaml)"
+          echo "LOCK_SHA256 $(sha256sum pnpm-lock.yaml | cut -d ' ' -f 1)"
+          base64 -w 512 pnpm-lock.yaml | sed 's/^/LOCK_B64 /'
+          cp pnpm-lock.yaml "$RUNNER_TEMP/pnpm-lock.yaml"
+          echo "TASK-005 workspace checks completed"
+      - name: Upload generated lockfile and license inventory
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: task-004-toolchain-inventory
-          path: toolchain-inventory.json
+          name: task-005-workspace-evidence
+          path: |
+            ${{ runner.temp }}/pnpm-lock.yaml
+            ${{ runner.temp }}/licenses.json
           retention-days: 1
           if-no-files-found: error
