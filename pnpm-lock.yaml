@@ -97,6 +97,8 @@ importers:
 
   packages/config: {}
 
+  packages/ui: {}
+
 packages:
 
   2g@1.0.1:
