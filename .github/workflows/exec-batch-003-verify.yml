@@ -1,4 +1,4 @@
-name: TASK-019 protected configuration diagnosis
+name: TASK-019 Data API transport diagnosis
 on:
   push:
     branches: ['batch/EXEC-BATCH-003']
@@ -8,38 +8,64 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - name: Compare active publishable-key fingerprint and HTTP status
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install verified dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          "$RUNNER_TEMP/tools/node_modules/.bin/pnpm" install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+      - name: Compare approved low-privilege request methods
         env:
           MAMOOR_DEV_SUPABASE_URL: ${{ secrets.MAMOOR_DEV_SUPABASE_URL }}
           MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY }}
-          EXPECTED_KEY_SHA256: 155d7e3d4c4270c9203d5dae7e8ac999e1de6573494a2002b3d2736d4c990a5c
           EXPECTED_URL_SHA256: becf4213ace1130da783d8aa2c9f2c422763261a6b4e124ec9577d1d92c4936b
         shell: bash
         run: |
           set -euo pipefail
-          node --input-type=module <<'NODE'
+          node --experimental-strip-types --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
-          const hash = x => createHash('sha256').update(x).digest('hex');
-          const url = (process.env.MAMOOR_DEV_SUPABASE_URL || '').replace(/\/$/, '');
-          const key = process.env.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY || '';
-          const urlMatch = hash(url) === process.env.EXPECTED_URL_SHA256;
-          const keyMatch = hash(key) === process.env.EXPECTED_KEY_SHA256;
-          console.log('TARGET_MATCH=' + urlMatch);
-          console.log('ACTIVE_PUBLISHABLE_KEY_MATCH=' + keyMatch);
-          if (!urlMatch || !keyMatch) process.exit(1);
-          try {
-            const r = await fetch(new URL('/rest/v1/', url), {
-              headers: { apikey: key, accept: 'application/openapi+json' },
-              redirect: 'error', signal: AbortSignal.timeout(15000),
-            });
-            console.log('DATA_API_HTTP_STATUS=' + r.status);
-            const body = await r.json().catch(() => ({}));
-            if (typeof body.code === 'string' && /^(PGRST[0-9]{3}|[0-9]{5})$/.test(body.code)) console.log('DATA_API_ERROR_CODE=' + body.code);
-            if (r.status !== 200) process.exitCode = 1;
-          } catch {
-            console.log('DATA_API_TRANSPORT_FAILURE');
-            process.exitCode = 1;
+          import { createRequire } from 'node:module';
+          import { pathToFileURL } from 'node:url';
+          import { parseSupabaseEnv } from './packages/config/src/env.ts';
+          const c = parseSupabaseEnv(process.env.MAMOOR_DEV_SUPABASE_URL, process.env.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY);
+          if (!c || createHash('sha256').update(c.url).digest('hex') !== process.env.EXPECTED_URL_SHA256) throw new Error('Invalid authorized target configuration');
+          const classify = b => {
+            const m = String(b?.message ?? b?.msg ?? b?.error_description ?? b?.error ?? '').toLowerCase();
+            const code = String(b?.code ?? '');
+            if (/^(PGRST[0-9]{3}|[0-9]{5})$/.test(code)) return code;
+            if (m.includes('invalid api key')) return 'INVALID_API_KEY';
+            if (m.includes('no api key') || m.includes('missing api key')) return 'MISSING_API_KEY';
+            if (m.includes('jwt')) return 'JWT_REJECTED';
+            if (m.includes('disabled')) return 'DISABLED';
+            if (m.includes('unauthorized')) return 'UNAUTHORIZED';
+            if (m.includes('forbidden')) return 'FORBIDDEN';
+            return 'OTHER';
+          };
+          async function probe(label, pathname, bearer = false) {
+            try {
+              const headers = { apikey: c.publishableKey, accept: 'application/json' };
+              if (bearer) headers.authorization = 'Bearer ' + c.publishableKey;
+              const res = await fetch(new URL(pathname, c.url), { headers, redirect:'error', signal:AbortSignal.timeout(15000) });
+              const b = await res.json().catch(() => ({}));
+              console.log(label + '_STATUS=' + res.status + ' CATEGORY=' + classify(b));
+            } catch { console.log(label + '_TRANSPORT_FAILURE'); }
           }
+          await probe('ROOT_BOTH', '/rest/v1/', true);
+          await probe('MISSING_TABLE_APIKEY', '/rest/v1/mamoor_rls_foundation_fixture?select=owner_id&limit=1');
+          await probe('MISSING_TABLE_BOTH', '/rest/v1/mamoor_rls_foundation_fixture?select=owner_id&limit=1', true);
+          await probe('AUTH_SETTINGS_APIKEY', '/auth/v1/settings');
+          try {
+            const req = createRequire(new URL('./apps/universal/package.json', 'file://' + process.cwd() + '/'));
+            const { createClient } = await import(pathToFileURL(req.resolve('@supabase/supabase-js')).href);
+            const client = createClient(c.url, c.publishableKey, {auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
+            const p = await client.from('mamoor_rls_foundation_fixture').select('owner_id').limit(1);
+            console.log('SDK_MISSING_TABLE_STATUS=' + p.status + ' CATEGORY=' + classify(p.error));
+          } catch { console.log('SDK_TRANSPORT_FAILURE'); }
           NODE
