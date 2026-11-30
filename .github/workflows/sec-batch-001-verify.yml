@@ -1,0 +1,322 @@
+name: SEC-BATCH-001 final committed-tree verification
+on:
+  push:
+    branches: ['security/SEC-BATCH-001']
+    paths: ['.github/workflows/sec-batch-001-verify.yml']
+permissions:
+  contents: read
+jobs:
+  final-verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 9fcc2ecfde3309bf2fe62e3f9226c92f21977c2f
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify committed candidate and clean frozen install
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          E="$RUNNER_TEMP/patch-evidence"
+          mkdir -p "$E"
+          test "$(git rev-parse HEAD)" = 9fcc2ecfde3309bf2fe62e3f9226c92f21977c2f
+          test "$(git rev-parse HEAD^{tree})" = 3b91126d0c43fdc420ddff355ea04c3c28fcdce6
+          test "$(node --version)" = v22.23.5
+          npm ping
+          npm install --prefix "$RUNNER_TEMP/pnpm-tool" --ignore-scripts --save-exact pnpm@11.29.0
+          P="$RUNNER_TEMP/pnpm-tool/node_modules/.bin/pnpm"
+          test "$("$P" --version)" = 11.29.0
+          echo "$RUNNER_TEMP/pnpm-tool/node_modules/.bin" >> "$GITHUB_PATH"
+          printf '%s\n' '7ae304d47c71a662d9f6997282db7941efa5b0c1246370501c13d5f870064252  pnpm-lock.yaml' 'ea76b172400aff86c2fcc582ecfa008c343df7de0752f069dc65178b03084382  pnpm-workspace.yaml' 'a4888bc3d6d5f7d3e7662183a7a3dcbcd8747a8d24582fb529d3bcb380b09b9f  patches/query-string@7.1.3.patch' | tee "$E/checksums.txt"
+          sha256sum -c "$E/checksums.txt"
+          git rev-parse HEAD HEAD^{tree} > "$E/tested-revision.txt"
+          "$P" install --frozen-lockfile --ignore-scripts --strict-peer-dependencies 2>&1 | tee "$E/frozen-install.txt"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Verify actual installed consumer and safe fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/patch-evidence"
+          node <<'NODE' | tee "$E/consumer.txt"
+          const {createRequire}=require('node:module');
+          const assert=require('node:assert/strict');
+          const path=require('node:path');
+          const fs=require('node:fs');
+          const app=createRequire(path.resolve('apps/universal/package.json'));
+          const router=createRequire(app.resolve('expo-router/package.json'));
+          const qsPath=router.resolve('query-string');
+          const qr=createRequire(qsPath);
+          const decPath=qr.resolve('decode-uri-component');
+          console.log('query-string',qsPath,'decoder',decPath);
+          assert.ok(decPath.includes('decode-uri-component@0.5.1'));
+          assert.ok(fs.readFileSync(qsPath,'utf8').includes("typeof decoder === 'function' ? decoder : decoder.default;"));
+          const q=router('query-string');
+          for(const [input,expected] of [['',{}],['a=one',{a:'one'}],['a=one&a=two',{a:['one','two']}],['name=%D9%85%D8%B9%D9%85%D9%88%D8%B1',{name:'معمور'}],['name=hello+world',{name:'hello world'}],['x=%',{x:'%'}],['x=%E2%82%AC',{x:'€'}]]) {
+            assert.deepEqual({...q.parse(input)},expected);
+          }
+          assert.deepEqual({...q.parse(q.stringify({name:'معمور',x:['one','two']}))},{name:'معمور',x:['one','two']});
+          console.log('CONSUMER_FIXTURES_PASS');
+          NODE
+      - name: Verify actual fingerprint and scoped minimatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/patch-evidence"
+          node <<'NODE' | tee "$E/fingerprint.txt"
+          const {createRequire}=require('node:module');
+          const assert=require('node:assert/strict');
+          const path=require('node:path');
+          const fs=require('node:fs');
+          const appDir=path.resolve('apps/universal');
+          const app=createRequire(path.join(appDir,'package.json'));
+          const expo=createRequire(app.resolve('expo/package.json'));
+          const fpPath=expo.resolve('@expo/fingerprint');
+          const fr=createRequire(fpPath);
+          const mmPath=fr.resolve('minimatch');
+          assert.ok(mmPath.includes('minimatch@11.0.9'));
+          const mm=fr('minimatch');
+          const fixture=path.join(process.env.RUNNER_TEMP,'glob-fixtures');
+          fs.mkdirSync(path.join(fixture,'src','nested'),{recursive:true});
+          for(const f of ['src/index.ts','src/index.js','src/nested/a.ts','src/nested/a.txt'])fs.writeFileSync(path.join(fixture,f),'fixture');
+          const paths=['src/index.ts','src/index.js','src/nested/a.ts','src/nested/a.txt'];
+          assert.deepEqual(paths.filter(p=>mm.minimatch(p,'**/*.ts')),['src/index.ts','src/nested/a.ts']);
+          assert.deepEqual(paths.filter(p=>mm.minimatch(p,'src/*.{js,ts}')),['src/index.ts','src/index.js']);
+          assert.equal(mm.minimatch('src/index.js','!**/*.js'),false);
+          assert.equal(mm.minimatch('src/index.ts','!**/*.js'),true);
+          console.log('resolved',fpPath,mmPath,'GLOB_FIXTURES_PASS');
+          const fp=expo('@expo/fingerprint');
+          (async()=>{
+            const a=await fp.createFingerprintAsync(appDir);
+            const b=await fp.createFingerprintAsync(appDir);
+            assert.ok(typeof a.hash==='string'&&a.hash.length>0);
+            assert.equal(a.hash,b.hash);
+            assert.ok(Array.isArray(a.sources)&&a.sources.length>0);
+            console.log('FINGERPRINT_DETERMINISTIC',JSON.stringify({hash:a.hash,sources:a.sources.length}));
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
+      - name: Verify actual Expo and Metro exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          E="$RUNNER_TEMP/patch-evidence"
+          P="$RUNNER_TEMP/pnpm-tool/node_modules/.bin/pnpm"
+          for platform in web android ios; do
+            "$P" --filter @mamoor/universal exec expo export --platform "$platform" --output-dir "$RUNNER_TEMP/export-$platform" 2>&1 | tee "$E/export-$platform.txt"
+          done
+      - name: Audit candidate graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/patch-evidence"
+          P="$RUNNER_TEMP/pnpm-tool/node_modules/.bin/pnpm"
+          for scope in all prod dev; do
+            args=(); if [[ "$scope" != all ]]; then args+=("--$scope"); fi
+            set +e
+            "$P" audit --json "${args[@]}" > "$E/audit-$scope.json" 2> "$E/audit-$scope.stderr"
+            rc=$?
+            set -e
+            echo "$scope=$rc" | tee -a "$E/audit-exit.txt"
+          done
+          node <<'NODE'
+          const fs=require('node:fs');
+          const assert=require('node:assert/strict');
+          for(const scope of ['all','prod','dev']){
+            const d=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/patch-evidence/audit-'+scope+'.json','utf8'));
+            assert.ok(d.metadata&&d.advisories&&!d.error);
+            const a=Object.values(d.advisories).map(x=>({id:x.github_advisory_id??x.id,module:x.module_name,severity:x.severity}));
+            console.log(scope,JSON.stringify({metadata:d.metadata,advisories:a}));
+            assert.deepEqual(a,[]);
+          }
+          NODE
+      - name: Cross-check candidate with pinned OSV
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/patch-evidence"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$RUNNER_TEMP/osv-scanner"
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/osv-scanner"
+          set +e
+          "$RUNNER_TEMP/osv-scanner" scan source --lockfile=pnpm-lock.yaml --format=json > "$E/osv.json" 2> "$E/osv.stderr"
+          rc=$?
+          set -e
+          echo "osv=$rc" | tee "$E/osv-exit.txt"
+          node <<'NODE'
+          const fs=require('node:fs');
+          const assert=require('node:assert/strict');
+          const d=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/patch-evidence/osv.json','utf8'));
+          assert.ok(Array.isArray(d.results));
+          const a=d.results.flatMap(r=>(r.packages??[]).map(p=>({package:p.package,vulnerabilities:p.vulnerabilities?.map(v=>({id:v.id,aliases:v.aliases}))})));
+          console.log('OSV candidate findings',JSON.stringify(a));
+          assert.deepEqual(a,[]);
+          NODE
+      - name: Compare actual browser candidate against baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          E="$RUNNER_TEMP/patch-evidence"
+          P="$RUNNER_TEMP/pnpm-tool/node_modules/.bin/pnpm"
+          git worktree add --detach "$RUNNER_TEMP/baseline" 8105d133c5eab50170c3519ff0231db8fbb13139
+          cd "$RUNNER_TEMP/baseline"
+          "$P" install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          "$P" --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-baseline" 2>&1 | tee "$E/export-baseline.txt"
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --save-exact playwright@1.65.1
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          test -n "$CHROME"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-web" > "$E/http-candidate.txt" 2>&1 &
+          cand=$!
+          python3 -m http.server 8766 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-baseline" > "$E/http-baseline.txt" 2>&1 &
+          base=$!
+          trap 'kill "$cand" "$base" 2>/dev/null || true' EXIT
+          for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null && curl -fsS http://127.0.0.1:8766/ -o /dev/null; then break; fi; sleep 1; done
+          cd "$RUNNER_TEMP/pw"
+          node <<'NODE' | tee "$E/browser-comparison.txt"
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+            try {
+              const results={};
+              for(const [name,port] of [['baseline',8766],['candidate',8765]]){
+                const page=await browser.newPage();
+                const errors=[],resources=[],failed=[];
+                page.on('pageerror',e=>errors.push(e.message));
+                page.on('console',m=>{if(m.type()==='error')failed.push({text:m.text(),url:m.location().url?new URL(m.location().url).pathname:''});});
+                page.on('response',r=>{if(r.status()>=400)resources.push({path:new URL(r.url()).pathname,status:r.status()});});
+                page.on('requestfailed',r=>resources.push({path:new URL(r.url()).pathname,error:r.failure()?.errorText}));
+                const url='http://127.0.0.1:'+port+'/?name=%D9%85%D8%B9%D9%85%D9%88%D8%B1&x=one&x=two';
+                const res=await page.goto(url,{waitUntil:'networkidle'});
+                assert.ok(res?.ok());
+                await page.getByText('Application foundation',{exact:true}).waitFor();
+                const body=await page.locator('body').innerText();
+                assert.ok(body.includes('معمور')&&body.includes('Mamoor'));
+                await page.reload({waitUntil:'networkidle'});
+                await page.getByText('Application foundation',{exact:true}).waitFor();
+                assert.equal(new URL(page.url()).searchParams.get('name'),'معمور');
+                assert.deepEqual(new URL(page.url()).searchParams.getAll('x'),['one','two']);
+                results[name]={body,errors,resources,consoleErrors:failed};
+                console.log(name,JSON.stringify(results[name]));
+                await page.close();
+              }
+              assert.deepEqual(results.candidate.errors,[]);
+              assert.deepEqual(results.baseline.errors,[]);
+              assert.deepEqual(results.candidate.body,results.baseline.body);
+              const unique=x=>[...new Set(x.map(v=>JSON.stringify(v)))].sort();
+              assert.deepEqual(unique(results.candidate.resources),unique(results.baseline.resources));
+              assert.deepEqual(unique(results.candidate.consoleErrors),unique(results.baseline.consoleErrors));
+              const nonFavicon=results.candidate.resources.filter(x=>x.path!=='/favicon.ico'||x.status!==404);
+              assert.deepEqual(nonFavicon,[]);
+              console.log('BROWSER_COMPARISON_PASS; any identical missing favicon is preexisting, not a regression');
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
+      - name: Integrated foundation checks and candidate scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          E="$RUNNER_TEMP/patch-evidence"
+          P="$RUNNER_TEMP/pnpm-tool/node_modules/.bin/pnpm"
+          "$P" run typecheck 2>&1 | tee "$E/typecheck.txt"
+          "$P" run lint 2>&1 | tee "$E/lint.txt"
+          "$P" run format:check 2>&1 | tee "$E/format.txt"
+          "$P" --filter @mamoor/universal exec expo install --check 2>&1 | tee "$E/expo-dependencies.txt"
+          "$P" --filter @mamoor/universal run doctor 2>&1 | tee "$E/expo-doctor.txt"
+          sha256sum -c "$E/checksums.txt"
+          git status --short | tee "$E/final-scope.txt"
+          python3 - <<'PY'
+          import subprocess
+          rows=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
+          files={r[3:] for r in rows}
+          assert files==set(),files
+          print('SCOPE_PASS',sorted(files))
+          PY
+      - name: Exercise real router using temporary synthetic routes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          E="$RUNNER_TEMP/patch-evidence"
+          P="$RUNNER_TEMP/pnpm-tool/node_modules/.bin/pnpm"
+          # Temporary test-only routes in runner; never committed.
+          D=apps/universal/src/app
+          test ! -e "$D/probe.tsx"
+          cp "$D/index.tsx" "$RUNNER_TEMP/original-index.tsx"
+          trap 'cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"; rm -f "$D/probe.tsx"' EXIT
+          cat > "$D/index.tsx" <<'TSX'
+          import { Link } from 'expo-router';
+          import { View, Text } from 'react-native';
+          export default function Index() {
+            return <View><Text>Router test home</Text><Link href={{pathname:'/probe',params:{name:'معمور',x:['one','two']}}}>Open probe</Link></View>;
+          }
+          TSX
+          cat > "$D/probe.tsx" <<'TSX'
+          import { useLocalSearchParams } from 'expo-router';
+          import { Text, View } from 'react-native';
+          export default function Probe() {
+            const p = useLocalSearchParams();
+            return <View><Text>Router test probe</Text><Text testID="name">{p.name}</Text><Text testID="values">{JSON.stringify(p.x)}</Text></View>;
+          }
+          TSX
+          "$P" --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-probe" 2>&1 | tee "$E/export-router-probe.txt"
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          python3 - "$RUNNER_TEMP/export-probe" > "$E/http-router-probe.txt" 2>&1 <<'PY' &
+          import http.server,os,sys
+          os.chdir(sys.argv[1])
+          class Handler(http.server.SimpleHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path.split('?')[0] == '/probe':
+                      self.path='/index.html'
+                  return super().do_GET()
+          http.server.ThreadingHTTPServer(('127.0.0.1',8767),Handler).serve_forever()
+          PY
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"; rm -f "$D/probe.tsx"' EXIT
+          for i in {1..20}; do if curl -fsS http://127.0.0.1:8767/ -o /dev/null; then break; fi; sleep 1; done
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node <<'NODE' | tee "$E/router-probe.txt"
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+            try {
+              const page=await browser.newPage();
+              const exceptions=[];
+              page.on('pageerror',e=>exceptions.push(e.message));
+              await page.goto('http://127.0.0.1:8767/',{waitUntil:'networkidle'});
+              await page.getByText('Router test home',{exact:true}).waitFor();
+              await page.getByText('Open probe',{exact:true}).click();
+              await page.getByText('Router test probe',{exact:true}).waitFor();
+              assert.equal(await page.getByTestId('name').innerText(),'معمور');
+              console.log('router params',await page.getByTestId('values').innerText());
+              await page.goBack({waitUntil:'networkidle'});
+              await page.getByText('Router test home',{exact:true}).waitFor();
+              await page.goForward({waitUntil:'networkidle'});
+              await page.getByText('Router test probe',{exact:true}).waitFor();
+              await page.goto('http://127.0.0.1:8767/probe?name=%D9%85%D8%B9%D9%85%D9%88%D8%B1&x=one&x=two',{waitUntil:'networkidle'});
+              await page.getByText('Router test probe',{exact:true}).waitFor();
+              assert.equal(await page.getByTestId('name').innerText(),'معمور');
+              console.log('direct URL params',await page.getByTestId('values').innerText());
+              assert.deepEqual(exceptions,[]);
+              console.log('ROUTER_NAVIGATION_HISTORY_DEEP_LINK_PASS');
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
+          kill "$server" 2>/dev/null || true
+          cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"
+          rm -f "$D/probe.tsx"
+          trap - EXIT
+          sha256sum -c "$E/checksums.txt"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Save readiness evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sec-batch-001-final-verification
+          path: ${{ runner.temp }}/patch-evidence/
+          retention-days: 1
+          if-no-files-found: error
