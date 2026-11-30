@@ -23,10 +23,12 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
           test "$(pnpm --version)" = 11.29.0
-          v="$(npm view @supabase/supabase-js dist-tags.latest)"
-          [[ "$v" =~ ^2\.[0-9]+\.[0-9]+$ ]]
+          v=2.119.2
+          p="$(npm view react-native-url-polyfill dist-tags.latest)"
+          [[ "$p" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm view "react-native-url-polyfill@$p" version engines license dependencies peerDependencies --json
           npm view "@supabase/supabase-js@$v" version engines license dependencies peerDependencies --json
-          pnpm --filter @mamoor/universal add "@supabase/supabase-js@$v" --save-exact --lockfile-only --ignore-scripts --strict-peer-dependencies
+          pnpm --filter @mamoor/universal add "@supabase/supabase-js@$v" "react-native-url-polyfill@$p" --save-exact --lockfile-only --ignore-scripts --strict-peer-dependencies
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           pnpm audit --json
           git diff --name-only
