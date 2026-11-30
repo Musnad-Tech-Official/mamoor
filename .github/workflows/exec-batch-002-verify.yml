@@ -1,4 +1,4 @@
-name: TASK-009 typography verification
+name: TASK-009 verify actual web font bytes and fallback
 on:
   push:
     branches: ['batch/EXEC-BATCH-002-resume']
@@ -129,6 +129,27 @@ jobs:
           cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"
           trap - EXIT
           git diff --exit-code -- "$D/index.tsx"
+      - name: Prepare TASK-010 compatible system UI provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/evidence"
+          mkdir -p "$RUNNER_TEMP/system-ui"
+          npm view expo-system-ui@57.0.4 version license repository dist.integrity dependencies peerDependencies --json | tee "$E/system-ui-metadata.json"
+          npm pack expo-system-ui@57.0.4 --ignore-scripts --pack-destination "$RUNNER_TEMP/system-ui" --json > "$E/system-ui-pack.json"
+          python3 - <<'PY'
+          import pathlib,hashlib,base64,tarfile,json,os
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          meta=json.loads((temp/'evidence/system-ui-metadata.json').read_text())
+          p=temp/'system-ui/expo-system-ui-57.0.4.tgz'
+          assert 'sha512-'+base64.b64encode(hashlib.sha512(p.read_bytes()).digest()).decode()==meta['dist.integrity']
+          with tarfile.open(p) as t:
+              p=json.load(t.extractfile('package/package.json'))
+              assert p['version']=='57.0.4' and p['license']=='MIT'
+              lic=t.extractfile('package/LICENSE').read()
+              (temp/'evidence/system-ui-LICENSE.txt').write_bytes(lic)
+              print('SYSTEM_UI_VERIFIED',meta['dist.integrity'],lic[:160].decode())
+          PY
       - name: Save evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
