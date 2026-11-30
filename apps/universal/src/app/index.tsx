@@ -18,7 +18,10 @@ export default function FoundationScreen() {
         accessibilityRole="header"
         style={[
           styles.title,
-          { color: colors.text, fontFamily: fontFamily('ar', 'heading', status) },
+          {
+            color: colors.text,
+            fontFamily: fontFamily('ar', 'heading', status),
+          },
         ]}
       >
         {APP_NAME_AR}
@@ -27,7 +30,10 @@ export default function FoundationScreen() {
         testID="foundation-en"
         style={[
           styles.subtitle,
-          { color: colors.text, fontFamily: fontFamily('en', 'subheading', status) },
+          {
+            color: colors.text,
+            fontFamily: fontFamily('en', 'subheading', status),
+          },
         ]}
       >
         {APP_NAME}
@@ -36,7 +42,10 @@ export default function FoundationScreen() {
         testID="foundation-description"
         style={[
           styles.body,
-          { color: colors.secondaryText, fontFamily: fontFamily('en', 'body', status) },
+          {
+            color: colors.secondaryText,
+            fontFamily: fontFamily('en', 'body', status),
+          },
         ]}
       >
         Application foundation
