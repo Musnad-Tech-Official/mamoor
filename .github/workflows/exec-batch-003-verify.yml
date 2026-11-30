@@ -1,0 +1,42 @@
+name: EXEC-BATCH-003 dependency readiness
+on:
+  push:
+    branches: ['batch/EXEC-BATCH-003']
+    paths: ['.github/workflows/exec-batch-003-verify.yml']
+permissions:
+  contents: read
+jobs:
+  lock-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Resolve compatible SDK and generate lock candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          v="$(npm view @supabase/supabase-js dist-tags.latest)"
+          [[ "$v" =~ ^2\.[0-9]+\.[0-9]+$ ]]
+          npm view "@supabase/supabase-js@$v" version engines license dependencies peerDependencies --json
+          pnpm --filter @mamoor/universal add "@supabase/supabase-js@$v" --save-exact --lockfile-only --ignore-scripts --strict-peer-dependencies
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm audit --json
+          git diff --name-only
+          git hash-object apps/universal/package.json pnpm-lock.yaml
+          python3 - <<'PY'
+          import json, subprocess
+          for file in ('apps/universal/package.json', 'pnpm-lock.yaml'):
+              patch = subprocess.check_output(['git', 'diff', '--no-ext-diff', '--', file], text=True)
+              print('MAMOOR_PATCH_BEGIN ' + file)
+              for line in patch.splitlines():
+                  print('MAMOOR_PATCH_LINE ' + json.dumps(line, ensure_ascii=True))
+              print('MAMOOR_PATCH_END ' + file)
+          PY
