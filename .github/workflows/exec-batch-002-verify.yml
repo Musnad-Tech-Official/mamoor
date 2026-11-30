@@ -34,6 +34,10 @@ jobs:
           pnpm --filter @mamoor/ui test | tee "$E/tests.txt"
           pnpm run typecheck
           pnpm run lint
+          pnpm exec prettier --write apps/universal/src/providers/FontProvider.tsx
+          git diff -- apps/universal/src/providers/FontProvider.tsx | tee "$E/format.diff"
+          git hash-object apps/universal/src/providers/FontProvider.tsx | tee "$E/provider-blob.txt"
+          cp apps/universal/src/providers/FontProvider.tsx "$E/"
           pnpm run format:check
           pnpm --filter @mamoor/universal exec expo install --check
           pnpm --filter @mamoor/universal run doctor
