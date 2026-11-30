@@ -30,7 +30,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     colors: themes[theme],
     setPreference,
   };
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  return (
+    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+  );
 }
 
 export function useTheme(): ThemeContextValue {

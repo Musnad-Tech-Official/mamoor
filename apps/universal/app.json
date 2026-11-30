@@ -6,9 +6,7 @@
     "scheme": "mamoor",
     "orientation": "default",
     "platforms": ["android", "ios", "web"],
-    "plugins": [
-      "expo-router"
-    ],
+    "plugins": ["expo-router"],
     "web": {
       "bundler": "metro",
       "output": "single"
