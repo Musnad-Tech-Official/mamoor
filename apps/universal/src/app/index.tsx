@@ -1,15 +1,46 @@
 import { APP_NAME, APP_NAME_AR } from '@mamoor/config';
+import { fontFamily, spacing, typeScale } from '@mamoor/ui';
 import { StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFontStatus } from '../providers/FontProvider';
+import { useTheme } from '../providers/ThemeProvider';
 
 export default function FoundationScreen() {
+  const { colors } = useTheme();
+  const status = useFontStatus();
   return (
-    <SafeAreaView style={styles.container}>
-      <Text accessibilityRole="header" style={styles.title}>
+    <SafeAreaView
+      testID="foundation"
+      style={[styles.container, { backgroundColor: colors.background }]}
+    >
+      <Text
+        testID="foundation-ar"
+        accessibilityRole="header"
+        style={[
+          styles.title,
+          { color: colors.text, fontFamily: fontFamily('ar', 'heading', status) },
+        ]}
+      >
         {APP_NAME_AR}
       </Text>
-      <Text style={styles.subtitle}>{APP_NAME}</Text>
-      <Text>Application foundation</Text>
+      <Text
+        testID="foundation-en"
+        style={[
+          styles.subtitle,
+          { color: colors.text, fontFamily: fontFamily('en', 'subheading', status) },
+        ]}
+      >
+        {APP_NAME}
+      </Text>
+      <Text
+        testID="foundation-description"
+        style={[
+          styles.body,
+          { color: colors.secondaryText, fontFamily: fontFamily('en', 'body', status) },
+        ]}
+      >
+        Application foundation
+      </Text>
     </SafeAreaView>
   );
 }
@@ -18,15 +49,20 @@ const styles = StyleSheet.create({
   container: {
     alignItems: 'center',
     flex: 1,
-    gap: 8,
+    gap: spacing[1],
     justifyContent: 'center',
-    padding: 24,
+    padding: spacing[4],
   },
   title: {
-    fontSize: 28,
-    fontWeight: 'bold',
+    fontSize: typeScale.heading1,
+    textAlign: 'center',
   },
   subtitle: {
-    fontSize: 18,
+    fontSize: typeScale.heading3,
+    textAlign: 'center',
+  },
+  body: {
+    fontSize: typeScale.body,
+    textAlign: 'center',
   },
 });

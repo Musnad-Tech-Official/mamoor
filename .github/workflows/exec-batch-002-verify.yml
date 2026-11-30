@@ -1,4 +1,4 @@
-name: TASK-010 theme verification
+name: TASK-011 final integration verification
 on:
   push:
     branches: ['batch/EXEC-BATCH-002-resume']
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  theme:
+  integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -14,105 +14,201 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Generate actual lock and verify scoped theme
+      - name: Verify final installation and static checks
         shell: bash
         run: |
           set -euo pipefail
           export CI=true
           E="$RUNNER_TEMP/evidence"
           mkdir -p "$E"
+          git rev-parse HEAD | tee "$E/checkpoint.txt"
           test "$(node --version)" = v22.23.5
           npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0 playwright@1.65.1
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
           echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
           test "$(pnpm --version)" = 11.29.0
-          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies | tee "$E/install.txt"
           test "$(git hash-object pnpm-lock.yaml)" = fd445fb1ea30d9f694a06444ac0e0dc96f6e78b8
-          git hash-object pnpm-lock.yaml | tee "$E/lock-blob.txt"
-          cp pnpm-lock.yaml "$E/"
-          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm exec prettier --write apps/universal/src/app/index.tsx packages/ui/README.md
+          git diff -- apps/universal/src/app/index.tsx packages/ui/README.md | tee "$E/format.diff"
+          git hash-object apps/universal/src/app/index.tsx packages/ui/README.md | tee "$E/format-blobs.txt"
+          cp apps/universal/src/app/index.tsx packages/ui/README.md "$E/"
+          pnpm run typecheck | tee "$E/typecheck.txt"
+          pnpm run lint | tee "$E/lint.txt"
+          pnpm run format:check | tee "$E/format.txt"
           pnpm --filter @mamoor/ui test | tee "$E/tests.txt"
-          pnpm run typecheck
-          pnpm run lint
-          pnpm exec prettier --write apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx
-          git diff -- apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx | tee "$E/format.diff"
-          git hash-object apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx | tee "$E/format-blobs.txt"
-          cp apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx "$E/"
-          pnpm run format:check
-          pnpm --filter @mamoor/universal exec expo install --check
-          pnpm --filter @mamoor/universal run doctor
-          pnpm audit --json > "$E/audit.json"
-          node -e 'const p=require("./apps/universal/node_modules/expo-system-ui/package.json"); if(p.version!=="57.0.4"||p.license!=="MIT")process.exit(1);console.log(p.version,p.license)'
-      - name: Test actual provider and OS appearance changes
+          pnpm --filter @mamoor/universal exec expo install --check | tee "$E/expo-check.txt"
+          pnpm --filter @mamoor/universal run doctor | tee "$E/expo-doctor.txt"
+          git diff --exit-code -- pnpm-lock.yaml
+      - name: Verify dependency security
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/evidence"
+          pnpm audit --json > "$E/audit-all.json"
+          pnpm audit --prod --json > "$E/audit-prod.json"
+          pnpm audit --dev --json > "$E/audit-dev.json"
+          curl -fsSL https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$RUNNER_TEMP/osv"
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $RUNNER_TEMP/osv" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv"
+          "$RUNNER_TEMP/osv" scan source --lockfile pnpm-lock.yaml --format json > "$E/osv.json"
+          node -e 'const fs=require("fs");for(const n of ["all","prod","dev"]){const a=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/evidence/audit-"+n+".json"));if(!a.metadata||!a.metadata.vulnerabilities||Object.values(a.metadata.vulnerabilities).some(Number))process.exit(1);console.log(n,a.metadata)}const o=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/evidence/osv.json"));if(!Array.isArray(o.results)||o.results.some(r=>r.packages?.some(p=>p.vulnerabilities?.length)))process.exit(1);console.log("OSV: zero known findings")' | tee "$E/security-summary.txt"
+      - name: Actual platform JS exports
         shell: bash
         run: |
           set -euo pipefail
           export CI=true
           E="$RUNNER_TEMP/evidence"
-          D=apps/universal/src/app
-          cp "$D/index.tsx" "$RUNNER_TEMP/original-index.tsx"
-          trap 'cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"' EXIT
-          cat > "$D/index.tsx" <<'TSX'
-          import { Pressable, Text, View } from 'react-native';
-          import { useTheme } from '../providers/ThemeProvider';
-          export default function Fixture() {
-            const { preference, theme, colors, setPreference } = useTheme();
-            return <View testID="surface" style={{flex:1,backgroundColor:colors.background,padding:24,gap:12}}>
-              <Text testID="theme" style={{color:colors.text}}>{preference}:{theme}</Text>
-              {(['light','dark','system'] as const).map(p=><Pressable key={p} accessibilityRole="button" onPress={()=>setPreference(p)} style={{minHeight:48,backgroundColor:colors.action}}><Text style={{color:colors.onAction}}>{p}</Text></Pressable>)}
-            </View>;
-          }
-          TSX
-          pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-theme" > "$E/export.txt" 2>&1
+          for p in android ios web; do
+            pnpm --filter @mamoor/universal exec expo export --platform "$p" --output-dir "$RUNNER_TEMP/export-$p" > "$E/export-$p.txt" 2>&1
+            test -n "$(find "$RUNNER_TEMP/export-$p" -type f -print -quit)"
+            echo "$p EXPORT_PASS"
+          done
+      - name: Browser actual foundation and temporary interaction fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          E="$RUNNER_TEMP/evidence"
           export CHROME="$(command -v google-chrome || command -v chromium)"
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-theme" > "$E/http.txt" 2>&1 &
+          D=apps/universal/src/app
+          P=apps/universal/src/providers
+          cp "$D/index.tsx" "$RUNNER_TEMP/original-index.tsx"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-web" > "$E/http.txt" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true; cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"' EXIT
+          trap 'kill "$server" 2>/dev/null || true; cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"; rm -f "$P/FoundationPreviewFixture.tsx"' EXIT
           for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null; then break; fi; sleep 1; done
-          NODE_PATH="$RUNNER_TEMP/tools/node_modules" node <<'NODE' | tee "$E/browser.txt"
+          NODE_PATH="$RUNNER_TEMP/tools/node_modules" node <<'NODE' | tee "$E/browser-foundation.txt"
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
           (async()=>{
             const b=await chromium.launch({executablePath:process.env.CHROME,headless:true});
             try{
-              const p=await b.newPage({colorScheme:'light'});
+              for(const [label,width,height] of [['phone',390,844],['tablet',768,1024],['desktop',1440,900]]){
+                const p=await b.newPage({viewport:{width,height},colorScheme:'light'});
+                const errors=[],bad=[],consoleErrors=[];
+                p.on('pageerror',e=>errors.push(e.message));
+                p.on('console',m=>{if(m.type()==='error')consoleErrors.push(m.text())});
+                p.on('response',r=>{if(r.status()>=400&&!r.url().endsWith('/favicon.ico'))bad.push([r.url(),r.status()])});
+                await p.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle'});
+                await p.waitForFunction(()=>[...document.fonts].filter(f=>/Tajawal|Poppins/.test(f.family)).length===7&&[...document.fonts].filter(f=>/Tajawal|Poppins/.test(f.family)).every(f=>f.status==='loaded'));
+                await p.waitForFunction(()=>getComputedStyle(document.querySelector('[data-testid="foundation-ar"]')).fontFamily.includes('Tajawal'));
+                for(const [scheme,bg] of [['light','rgb(245, 239, 227)'],['dark','rgb(24, 35, 30)']]){
+                  await p.emulateMedia({colorScheme:scheme});
+                  await p.waitForFunction(expected=>getComputedStyle(document.querySelector('[data-testid="foundation"]')).backgroundColor===expected,bg);
+                  for(const [id,expected] of [['foundation-ar','Tajawal'],['foundation-en','Poppins'],['foundation-description','Poppins']]){
+                    const el=p.getByTestId(id);
+                    assert.ok(await el.isVisible());
+                    assert.ok((await el.evaluate(e=>getComputedStyle(e).fontFamily)).includes(expected));
+                    const box=await el.boundingBox();assert.ok(box&&box.x>=-1&&box.x+box.width<=width+1);
+                  }
+                  await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/'+label+'-'+scheme+'.png'});
+                  console.log(label,scheme,'PASS');
+                }
+                const session=await p.context().newCDPSession(p);
+                await session.send('DOM.enable');await session.send('CSS.enable');
+                const {root}=await session.send('DOM.getDocument');
+                for(const [id,name] of [['foundation-ar','Tajawal'],['foundation-en','Poppins']]){
+                  const {nodeId}=await session.send('DOM.querySelector',{nodeId:root.nodeId,selector:'[data-testid="'+id+'"]'});
+                  const {fonts}=await session.send('CSS.getPlatformFontsForNode',{nodeId});
+                  assert.ok(fonts.some(f=>f.isCustomFont&&f.glyphCount>0&&f.familyName.includes(name)),JSON.stringify(fonts));
+                  console.log(label,id,JSON.stringify(fonts));
+                }
+                if(label==='phone'){
+                  await p.evaluate(()=>{document.documentElement.style.zoom='2'});
+                  for(const id of ['foundation-ar','foundation-en','foundation-description']){
+                    const box=await p.getByTestId(id).boundingBox();assert.ok(box&&box.x>=-1&&box.x+box.width<=width+1);
+                  }
+                  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
+                  await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/phone-zoom200.png'});
+                  console.log('BROWSER_ZOOM_200_PASS');
+                }
+                assert.deepEqual(errors,[]);assert.deepEqual(bad,[]);console.log('console errors',consoleErrors);
+                await p.close();
+              }
+            }finally{await b.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+          kill "$server" 2>/dev/null || true
+          cp "$D/index.tsx" "$P/FoundationPreviewFixture.tsx"
+          cat > "$D/index.tsx" <<'TSX'
+          import { Pressable, Text, View } from 'react-native';
+          import { fontFamily } from '@mamoor/ui';
+          import Foundation from '../providers/FoundationPreviewFixture';
+          import { useTheme } from '../providers/ThemeProvider';
+          import { useFontStatus } from '../providers/FontProvider';
+          export default function Fixture() {
+            const { preference, theme, colors, setPreference } = useTheme();
+            const status = useFontStatus();
+            return <View style={{flex:1,backgroundColor:colors.background}}>
+              <Foundation />
+              <View style={{padding:16,gap:8}}>
+                <Text testID="theme" style={{color:colors.text}}>{preference}:{theme}</Text>
+                <Text testID="font-status">{status}</Text>
+                <Text testID="mixed" style={{color:colors.text,fontFamily:fontFamily('ar','body',status)}}>معمور <Text style={{fontFamily:fontFamily('en','body',status)}}>Mamoor</Text> العربية</Text>
+                {(['light','dark','system'] as const).map(p=><Pressable key={p} accessibilityRole="button" onPress={()=>setPreference(p)} style={{minHeight:48,backgroundColor:colors.action}}><Text style={{color:colors.onAction}}>{p}</Text></Pressable>)}
+              </View>
+            </View>;
+          }
+          TSX
+          pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-fixture" > "$E/export-fixture.txt" 2>&1
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-fixture" >> "$E/http.txt" 2>&1 &
+          server=$!
+          for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null; then break; fi; sleep 1; done
+          NODE_PATH="$RUNNER_TEMP/tools/node_modules" node <<'NODE' | tee "$E/browser-interaction.txt"
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const b=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+            try{
+              const p=await b.newPage({viewport:{width:390,height:844},colorScheme:'light'});
               const errors=[],bad=[];
               p.on('pageerror',e=>errors.push(e.message));
               p.on('response',r=>{if(r.status()>=400&&!r.url().endsWith('/favicon.ico'))bad.push([r.url(),r.status()])});
               await p.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle'});
+              await p.getByTestId('font-status').getByText('ready',{exact:true}).waitFor();
               async function check(pref,theme){
                 await p.getByTestId('theme').getByText(pref+':'+theme,{exact:true}).waitFor();
-                const color=await p.getByTestId('surface').evaluate(e=>getComputedStyle(e).backgroundColor);
-                assert.equal(color,theme==='light'?'rgb(245, 239, 227)':'rgb(24, 35, 30)');
-                console.log(pref,theme,color);
+                await p.waitForFunction(bg=>getComputedStyle(document.querySelector('[data-testid="foundation"]')).backgroundColor===bg,theme==='light'?'rgb(245, 239, 227)':'rgb(24, 35, 30)');
+                console.log(pref,theme,'PASS');
               }
               await check('system','light');
               await p.emulateMedia({colorScheme:'dark'});await check('system','dark');
-              await p.emulateMedia({colorScheme:'light'});await check('system','light');
-              await p.getByRole('button',{name:'dark',exact:true}).click();await check('dark','dark');
-              await p.emulateMedia({colorScheme:'dark'});await check('dark','dark');
-              await p.emulateMedia({colorScheme:'light'});await check('dark','dark');
-              await p.getByRole('button',{name:'light',exact:true}).click();await check('light','light');
+              let focused=false;
+              for(let i=0;i<15;i++){await p.keyboard.press('Tab');if(await p.getByRole('button',{name:'light',exact:true}).evaluate(e=>e===document.activeElement)){focused=true;break;}}
+              assert.ok(focused,'light control must receive Tab focus');await p.keyboard.press('Enter');await check('light','light');
+              await p.emulateMedia({colorScheme:'light'});await check('light','light');
               await p.emulateMedia({colorScheme:'dark'});await check('light','light');
-              await p.getByRole('button',{name:'system',exact:true}).click();await check('system','dark');
-              await p.emulateMedia({colorScheme:'light'});await check('system','light');
-              await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/theme-light.png'});
+              await p.getByRole('button',{name:'dark',exact:true}).click();await check('dark','dark');
+              await p.emulateMedia({colorScheme:'light'});await check('dark','dark');
+              await p.getByRole('button',{name:'system',exact:true}).click();await check('system','light');
               await p.emulateMedia({colorScheme:'dark'});await check('system','dark');
-              await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/theme-dark.png'});
+              await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/mixed-keyboard.png'});
               assert.deepEqual(errors,[]);assert.deepEqual(bad,[]);
-              console.log('PROVIDER_RUNTIME_PASS');
-            }finally{await b.close();}
+              const f=await b.newPage();
+              await f.route('**/*.ttf*',r=>r.abort());
+              await f.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle'});
+              await f.getByTestId('font-status').getByText('fallback',{exact:true}).waitFor();
+              assert.ok(await f.getByTestId('foundation-ar').isVisible());
+              assert.ok(!(await f.getByTestId('foundation-ar').evaluate(e=>getComputedStyle(e).fontFamily)).includes('Tajawal'));
+              await f.screenshot({path:process.env.RUNNER_TEMP+'/evidence/font-fallback.png'});
+              console.log('KEYBOARD_THEME_FALLBACK_PASS');
+            }finally{await b.close()}
           })().catch(e=>{console.error(e);process.exitCode=1});
           NODE
           kill "$server" 2>/dev/null || true
           cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"
+          rm "$P/FoundationPreviewFixture.tsx"
           trap - EXIT
-          git diff --exit-code -- "$D/index.tsx"
+          git diff --exit-code -- pnpm-lock.yaml
+          git status --porcelain | tee "$E/status.txt"
+          git ls-files -z | xargs -0 git hash-object | tee "$E/retained-blobs.txt"
+          git ls-files | tee "$E/retained-paths.txt"
       - name: Save evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: task-010-evidence
+          name: task-011-evidence
           path: ${{ runner.temp }}/evidence/
           retention-days: 1
           if-no-files-found: error
