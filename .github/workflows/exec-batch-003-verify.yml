@@ -1,4 +1,4 @@
-name: EXEC-BATCH-003 dependency readiness
+name: TASK-018 foundation verification
 on:
   push:
     branches: ['batch/EXEC-BATCH-003']
@@ -6,39 +6,103 @@ on:
 permissions:
   contents: read
 jobs:
-  lock-preview:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Resolve compatible SDK and generate lock candidate
+      - name: Static, dependency, and configuration verification
         shell: bash
         run: |
           set -euo pipefail
           export CI=true
           test "$(node --version)" = v22.23.5
-          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0 playwright@1.65.1
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
           test "$(pnpm --version)" = 11.29.0
-          v=2.119.2
-          p="$(npm view react-native-url-polyfill dist-tags.latest)"
-          [[ "$p" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          npm view "react-native-url-polyfill@$p" version engines license dependencies peerDependencies --json
-          npm view "@supabase/supabase-js@$v" version engines license dependencies peerDependencies --json
-          pnpm --filter @mamoor/universal add "@supabase/supabase-js@$v" "react-native-url-polyfill@$p" --save-exact --lockfile-only --ignore-scripts --strict-peer-dependencies
+          test "$(git hash-object apps/universal/package.json)" = 1f8ccb49ba66943853b9d7dd84b766d44e1d3f3c
+          test "$(git hash-object pnpm-lock.yaml)" = fc7c575aba46627a690f8f7e41d18e594ff8a573
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run format:check
+          pnpm --filter @mamoor/ui test
+          pnpm --filter @mamoor/universal exec expo install --check
+          pnpm --filter @mamoor/universal run doctor
           pnpm audit --json
-          git diff --name-only
-          git hash-object apps/universal/package.json pnpm-lock.yaml
-          python3 - <<'PY'
-          import json, subprocess
-          for file in ('apps/universal/package.json', 'pnpm-lock.yaml'):
-              patch = subprocess.check_output(['git', 'diff', '--no-ext-diff', '--', file], text=True)
-              print('MAMOOR_PATCH_BEGIN ' + file)
-              for line in patch.splitlines():
-                  print('MAMOOR_PATCH_LINE ' + json.dumps(line, ensure_ascii=True))
-              print('MAMOOR_PATCH_END ' + file)
-          PY
+          node --experimental-strip-types --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { parseSupabaseEnv } from './packages/config/src/env.ts';
+          const url = 'https://abcdefghijklmnopqrst.supabase.co';
+          const key = 'sb_publishable_synthetic_only_1234567890';
+          assert.deepEqual(parseSupabaseEnv(url+'/', key), {url, publishableKey:key});
+          for (const bad of [undefined, null, '', 'http://abcdefghijklmnopqrst.supabase.co', url+'/path', url+'?q=1', url+'@evil.test', url+'\n', 'https://evil.test']) assert.equal(parseSupabaseEnv(bad,key),null);
+          for (const bad of [undefined, null, '', 'sb_secret_synthetic_only_1234567890', 'eyJhbGciOiJIUzI1NiJ9.fake.fake', key+'\n','sb_publishable_short']) assert.equal(parseSupabaseEnv(url,bad),null);
+          console.log('CONFIG_POSITIVE_NEGATIVE_PASS');
+          NODE
+          git diff --exit-code -- pnpm-lock.yaml apps/universal/package.json
+      - name: Actual application platform exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          for p in android ios web; do
+            pnpm --filter @mamoor/universal exec expo export --platform "$p" --output-dir "$RUNNER_TEMP/export-$p" > "$RUNNER_TEMP/export-$p.log" 2>&1 || { cat "$RUNNER_TEMP/export-$p.log"; exit 1; }
+            test -n "$(find "$RUNNER_TEMP/export-$p" -type f -print -quit)"
+            echo "APP_EXPORT_PASS $p"
+          done
+      - name: Temporary client import and initialization probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          F=apps/universal/src/app/supabase-foundation-probe.tsx
+          test ! -e "$F"
+          trap 'rm -f "$F"' EXIT
+          cat > "$F" <<'TSX'
+          import { Text } from 'react-native';
+          import { getSupabaseClient } from '../lib/supabase/client';
+          export default function Probe() {
+            const a = getSupabaseClient();
+            const b = getSupabaseClient();
+            return <Text testID="supabase-probe">{a && a === b ? 'ready' : 'disabled'}</Text>;
+          }
+          TSX
+          export EXPO_PUBLIC_SUPABASE_URL=https://abcdefghijklmnopqrst.supabase.co
+          export EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_synthetic_only_1234567890
+          for p in android ios web; do
+            pnpm --filter @mamoor/universal exec expo export --platform "$p" --output-dir "$RUNNER_TEMP/probe-$p" > "$RUNNER_TEMP/probe-$p.log" 2>&1 || { cat "$RUNNER_TEMP/probe-$p.log"; exit 1; }
+            echo "CLIENT_IMPORT_EXPORT_PASS $p"
+          done
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/probe-web" > "$RUNNER_TEMP/http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; rm -f "$F"' EXIT
+          for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null; then break; fi; sleep 1; done
+          NODE_PATH="$RUNNER_TEMP/tools/node_modules" node <<'NODE'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const b=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+            try{
+              const p=await b.newPage();
+              const errors=[];
+              p.on('pageerror',e=>errors.push(e.message));
+              await p.route('https://abcdefghijklmnopqrst.supabase.co/**',r=>r.abort());
+              await p.goto('http://127.0.0.1:8765/supabase-foundation-probe.html');
+              await p.getByTestId('supabase-probe').getByText('ready',{exact:true}).waitFor();
+              assert.deepEqual(errors,[]);
+              console.log('BROWSER_CLIENT_SYNTHETIC_INIT_PASS');
+            }finally{await b.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+          kill "$server" 2>/dev/null || true
+          rm -f "$F"
+          trap - EXIT
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
