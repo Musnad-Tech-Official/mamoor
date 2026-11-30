@@ -43,7 +43,10 @@ export function FontProvider({ children }: { children: ReactNode }) {
     Promise.all(
       Object.keys(assets).map(async (family) => {
         const sample = family.startsWith('Tajawal') ? 'معمور' : 'Mamoor';
-        const faces = await document.fonts.load('16px "' + family + '"', sample);
+        const faces = await document.fonts.load(
+          '16px "' + family + '"',
+          sample,
+        );
         if (!faces.length || faces.some((face) => face.status !== 'loaded')) {
           throw new Error('Font not loaded: ' + family);
         }
@@ -64,11 +67,7 @@ export function FontProvider({ children }: { children: ReactNode }) {
     Platform.OS === 'web' && !error
       ? webStatus
       : resolveFontStatus(loaded, error);
-  return (
-    <FontContext.Provider value={status}>
-      {children}
-    </FontContext.Provider>
-  );
+  return <FontContext.Provider value={status}>{children}</FontContext.Provider>;
 }
 
 export function useFontStatus(): FontStatus {
