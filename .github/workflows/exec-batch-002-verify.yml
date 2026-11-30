@@ -26,8 +26,8 @@ jobs:
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
           echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
           test "$(pnpm --version)" = 11.29.0
-          pnpm install --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          git diff -- pnpm-lock.yaml | tee "$E/lock.diff"
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          test "$(git hash-object pnpm-lock.yaml)" = 7a1ef16b672794466f28d1421305c7db1734a0fc
           git hash-object pnpm-lock.yaml | tee "$E/lock-blob.txt"
           cp pnpm-lock.yaml "$E/"
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
