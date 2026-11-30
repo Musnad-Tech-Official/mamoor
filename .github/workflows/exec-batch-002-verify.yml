@@ -1,40 +1,46 @@
-name: EXEC-BATCH-002 bounded environment recheck
+name: TASK-008 tokens verification
 on:
   push:
     branches: ['batch/EXEC-BATCH-002-resume']
     paths: ['.github/workflows/exec-batch-002-verify.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  diagnostic:
+  tokens:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Verify exact tools and browser
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Generate actual lock and verify tokens
         shell: bash
         run: |
           set -euo pipefail
-          E="$RUNNER_TEMP/diagnostic"
+          E="$RUNNER_TEMP/evidence"
           mkdir -p "$E"
           test "$(node --version)" = v22.23.5
-          npm ping
-          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0 playwright@1.65.1
-          test "$("$RUNNER_TEMP/tools/node_modules/.bin/pnpm" --version)" = 11.29.0
-          export CHROME="$(command -v google-chrome || command -v chromium)"
-          cd "$RUNNER_TEMP/tools"
-          node <<'NODE' | tee "$E/browser.txt"
-          const {chromium}=require('playwright');
-          const assert=require('node:assert/strict');
-          (async()=>{
-            const b=await chromium.launch({executablePath:process.env.CHROME,headless:true});
-            try{const p=await b.newPage();await p.setContent('<button>معمور</button>');await p.keyboard.press('Tab');assert.equal(await p.locator(':focus').innerText(),'معمور');console.log('BROWSER_PASS',b.version());}finally{await b.close();}
-          })().catch(e=>{console.error(e);process.exitCode=1});
-          NODE
-          node --version | tee "$E/node.txt"
-          for pkg in expo-font expo-system-ui @expo-google-fonts/tajawal @expo-google-fonts/poppins; do
-            npm view "$pkg" version license dist.integrity --json | tee -a "$E/metadata.txt"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff -- pnpm-lock.yaml | tee "$E/lock.diff"
+          git hash-object pnpm-lock.yaml | tee "$E/lock-blob.txt"
+          cp pnpm-lock.yaml "$E/"
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm --filter @mamoor/ui test | tee "$E/tokens.txt"
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run format:check
+          git status --short
+          pnpm audit --json > "$E/audit.json"
+          node -e 'const p=require("./apps/universal/node_modules/expo/bundledNativeModules.json"); console.log("SDK57 font:",p["expo-font"],"system-ui:",p["expo-system-ui"])' | tee "$E/sdk.txt"
+      - name: Save evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: exec-batch-002-resume-diagnostic
-          path: ${{ runner.temp }}/diagnostic/
+          name: task-008-evidence
+          path: ${{ runner.temp }}/evidence/
           retention-days: 1
+          if-no-files-found: error
