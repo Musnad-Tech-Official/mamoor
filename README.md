@@ -4,7 +4,7 @@ Mamoor is a cross-platform, multi-mosque management platform for Quran memorizat
 
 ## Project status
 
-A minimal Expo Universal application foundation and shared workspace configuration are available. No product features, database, deployed service, or permanent CI pipeline exist at this stage. The approved system baseline is documentary; feasibility, security, performance, and release tests remain to be carried out under their respective tasks.
+A minimal Expo Universal application foundation and shared workspace configuration are available. A development-only Supabase database foundation is available; no business-domain tables, product authentication, production deployment, or permanent CI pipeline exist at this stage. The approved system baseline is documentary; feasibility, security, performance, and release tests remain to be carried out under their respective tasks.
 
 ## Approved technical direction
 
@@ -38,6 +38,12 @@ pnpm --filter @mamoor/universal exec expo export --platform web
 ```
 
 The application uses Expo SDK 57, Expo Router, and a minimal placeholder screen importing the shared `@mamoor/config` package. Android and iOS JavaScript bundle exports are foundation checks, not signed native builds or release artifacts. Use synthetic data only.
+
+## Supabase development connection
+
+Copy `apps/universal/.env.example` to `apps/universal/.env.local` and populate it only with the authorized development project's HTTPS URL and modern publishable key. Both values are client-visible; never supply secret keys, service-role keys, management tokens, or database passwords. The app does not require these values to start. Missing or invalid configuration disables the optional client; sessions are not persisted, refreshed, or detected from URLs in this foundation. Product authentication and web BFF session handling are deferred.
+
+See [Supabase migration workflow](supabase/README.md) for authorized database changes. Never commit environment files containing actual values.
 
 ## Engineering workflow
 
