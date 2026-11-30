@@ -13,6 +13,7 @@
     },
     "experiments": {
       "autolinkingModuleResolution": true
-    }
+    },
+    "userInterfaceStyle": "automatic"
   }
 }
