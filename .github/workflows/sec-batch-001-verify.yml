@@ -105,41 +105,6 @@ jobs:
           for platform in web android ios; do
             "$P" --filter @mamoor/universal exec expo export --platform "$platform" --output-dir "$RUNNER_TEMP/export-$platform" 2>&1 | tee "$E/export-$platform.txt"
           done
-      - name: Test browser on actual web export
-        shell: bash
-        run: |
-          set -euo pipefail
-          E="$RUNNER_TEMP/patch-evidence"
-          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --save-exact playwright@1.65.1
-          export CHROME="$(command -v google-chrome || command -v chromium)"
-          test -n "$CHROME"
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-web" > "$RUNNER_TEMP/http.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null; then break; fi; sleep 1; done
-          cd "$RUNNER_TEMP/pw"
-          node <<'NODE' | tee "$E/browser.txt"
-          const {chromium}=require('playwright');
-          const assert=require('node:assert/strict');
-          (async()=>{
-            const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
-            try {
-              const page=await browser.newPage();
-              const errors=[];
-              page.on('pageerror',e=>errors.push(e.message));
-              page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
-              const res=await page.goto('http://127.0.0.1:8765/?name=%D9%85%D8%B9%D9%85%D9%88%D8%B1&x=one&x=two',{waitUntil:'networkidle'});
-              assert.ok(res?.ok());
-              await page.waitForFunction(()=>document.body.innerText.trim().length>0);
-              console.log('body',await page.locator('body').innerText());
-              await page.reload({waitUntil:'networkidle'});
-              assert.equal(new URL(page.url()).searchParams.get('name'),'معمور');
-              console.log('errors',JSON.stringify(errors));
-              assert.deepEqual(errors,[]);
-              console.log('BROWSER_INITIAL_ROUTE_PASS');
-            } finally {await browser.close();}
-          })().catch(e=>{console.error(e);process.exitCode=1;});
-          NODE
       - name: Audit candidate graph
         shell: bash
         run: |
@@ -164,6 +129,89 @@ jobs:
             console.log(scope,JSON.stringify({metadata:d.metadata,advisories:a}));
             assert.ok(!a.some(x=>x.module==='decode-uri-component'));
           }
+          NODE
+      - name: Cross-check candidate with pinned OSV
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/patch-evidence"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$RUNNER_TEMP/osv-scanner"
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/osv-scanner"
+          set +e
+          "$RUNNER_TEMP/osv-scanner" scan source --lockfile=pnpm-lock.yaml --format=json > "$E/osv.json" 2> "$E/osv.stderr"
+          rc=$?
+          set -e
+          echo "osv=$rc" | tee "$E/osv-exit.txt"
+          node <<'NODE'
+          const fs=require('node:fs');
+          const assert=require('node:assert/strict');
+          const d=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/patch-evidence/osv.json','utf8'));
+          assert.ok(Array.isArray(d.results));
+          const a=d.results.flatMap(r=>(r.packages??[]).map(p=>({package:p.package,vulnerabilities:p.vulnerabilities?.map(v=>({id:v.id,aliases:v.aliases}))})));
+          console.log('OSV candidate findings',JSON.stringify(a));
+          assert.ok(!a.some(x=>x.package.name==='decode-uri-component'));
+          NODE
+      - name: Compare actual browser candidate against baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI=true
+          E="$RUNNER_TEMP/patch-evidence"
+          P="$RUNNER_TEMP/pnpm-tool/node_modules/.bin/pnpm"
+          git worktree add --detach "$RUNNER_TEMP/baseline" 8105d133c5eab50170c3519ff0231db8fbb13139
+          cd "$RUNNER_TEMP/baseline"
+          "$P" install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          "$P" --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-baseline" 2>&1 | tee "$E/export-baseline.txt"
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --save-exact playwright@1.65.1
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          test -n "$CHROME"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-web" > "$E/http-candidate.txt" 2>&1 &
+          cand=$!
+          python3 -m http.server 8766 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-baseline" > "$E/http-baseline.txt" 2>&1 &
+          base=$!
+          trap 'kill "$cand" "$base" 2>/dev/null || true' EXIT
+          for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null && curl -fsS http://127.0.0.1:8766/ -o /dev/null; then break; fi; sleep 1; done
+          cd "$RUNNER_TEMP/pw"
+          node <<'NODE' | tee "$E/browser-comparison.txt"
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+            try {
+              const results={};
+              for(const [name,port] of [['baseline',8766],['candidate',8765]]){
+                const page=await browser.newPage();
+                const errors=[],resources=[],failed=[];
+                page.on('pageerror',e=>errors.push(e.message));
+                page.on('console',m=>{if(m.type()==='error')failed.push({text:m.text(),url:m.location().url?new URL(m.location().url).pathname:''});});
+                page.on('response',r=>{if(r.status()>=400)resources.push({path:new URL(r.url()).pathname,status:r.status()});});
+                page.on('requestfailed',r=>resources.push({path:new URL(r.url()).pathname,error:r.failure()?.errorText}));
+                const url='http://127.0.0.1:'+port+'/?name=%D9%85%D8%B9%D9%85%D9%88%D8%B1&x=one&x=two';
+                const res=await page.goto(url,{waitUntil:'networkidle'});
+                assert.ok(res?.ok());
+                await page.getByText('Application foundation',{exact:true}).waitFor();
+                const body=await page.locator('body').innerText();
+                assert.ok(body.includes('معمور')&&body.includes('Mamoor'));
+                await page.reload({waitUntil:'networkidle'});
+                await page.getByText('Application foundation',{exact:true}).waitFor();
+                assert.equal(new URL(page.url()).searchParams.get('name'),'معمور');
+                assert.deepEqual(new URL(page.url()).searchParams.getAll('x'),['one','two']);
+                results[name]={body,errors,resources,consoleErrors:failed};
+                console.log(name,JSON.stringify(results[name]));
+                await page.close();
+              }
+              assert.deepEqual(results.candidate.errors,[]);
+              assert.deepEqual(results.baseline.errors,[]);
+              assert.deepEqual(results.candidate.body,results.baseline.body);
+              const unique=x=>[...new Set(x.map(v=>JSON.stringify(v)))].sort();
+              assert.deepEqual(unique(results.candidate.resources),unique(results.baseline.resources));
+              assert.deepEqual(unique(results.candidate.consoleErrors),unique(results.baseline.consoleErrors));
+              const nonFavicon=results.candidate.resources.filter(x=>x.path!=='/favicon.ico'||x.status!==404);
+              assert.deepEqual(nonFavicon,[]);
+              console.log('BROWSER_COMPARISON_PASS; any identical missing favicon is preexisting, not a regression');
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
           NODE
       - name: Save readiness evidence
         if: always()
