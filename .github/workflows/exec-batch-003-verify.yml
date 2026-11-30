@@ -80,10 +80,19 @@ jobs:
             echo "CLIENT_IMPORT_EXPORT_PASS $p"
           done
           export CHROME="$(command -v google-chrome || command -v chromium)"
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/probe-web" > "$RUNNER_TEMP/http.log" 2>&1 &
+          python3 - "$RUNNER_TEMP/probe-web" > "$RUNNER_TEMP/http.log" 2>&1 <<'PY' &
+          import functools, http.server, sys
+          class Handler(http.server.SimpleHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path.split('?', 1)[0] == '/supabase-foundation-probe':
+                      self.path = '/index.html'
+                  super().do_GET()
+          http.server.ThreadingHTTPServer(('127.0.0.1', 8765), functools.partial(Handler, directory=sys.argv[1])).serve_forever()
+          PY
           server=$!
           trap 'kill "$server" 2>/dev/null || true; rm -f "$F"' EXIT
           for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null; then break; fi; sleep 1; done
+          curl -fsS http://127.0.0.1:8765/supabase-foundation-probe -o /dev/null
           NODE_PATH="$RUNNER_TEMP/tools/node_modules" node <<'NODE'
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
@@ -94,8 +103,10 @@ jobs:
               const errors=[];
               p.on('pageerror',e=>errors.push(e.message));
               await p.route('https://abcdefghijklmnopqrst.supabase.co/**',r=>r.abort());
-              await p.goto('http://127.0.0.1:8765/supabase-foundation-probe.html');
-              await p.getByTestId('supabase-probe').getByText('ready',{exact:true}).waitFor();
+              const response=await p.goto('http://127.0.0.1:8765/supabase-foundation-probe');
+              assert.equal(response.status(),200);
+              await p.getByTestId('supabase-probe').waitFor();
+              assert.equal(await p.getByTestId('supabase-probe').textContent(),'ready');
               assert.deepEqual(errors,[]);
               console.log('BROWSER_CLIENT_SYNTHETIC_INIT_PASS');
             }finally{await b.close()}
