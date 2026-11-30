@@ -1,4 +1,4 @@
-name: TASK-018 foundation verification
+name: EXEC-BATCH-003 final integration verification
 on:
   push:
     branches: ['batch/EXEC-BATCH-003']
@@ -30,6 +30,7 @@ jobs:
           pnpm run typecheck
           pnpm run lint
           pnpm run format:check
+          node --experimental-strip-types --test packages/config/tests/env.test.mjs
           pnpm --filter @mamoor/ui test
           pnpm --filter @mamoor/universal exec expo install --check
           pnpm --filter @mamoor/universal run doctor
@@ -117,3 +118,12 @@ jobs:
           trap - EXIT
           git diff --exit-code
           test -z "$(git status --porcelain)"
+      - name: Verify real development Data API
+        env:
+          MAMOOR_DEV_SUPABASE_URL: ${{ secrets.MAMOOR_DEV_SUPABASE_URL }}
+          MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY }}
+          MAMOOR_EXPECTED_URL_SHA256: becf4213ace1130da783d8aa2c9f2c422763261a6b4e124ec9577d1d92c4936b
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types scripts/verify-supabase.mjs
