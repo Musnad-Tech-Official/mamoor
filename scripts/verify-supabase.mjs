@@ -21,9 +21,14 @@ async function verify() {
     );
   }
 
-  const root = new URL('/rest/v1/', config.url);
+  // The root OpenAPI document may be restricted independently of table routes.
+  // No persistent application table exists at this foundation stage.
+  const endpoint = new URL(
+    '/rest/v1/mamoor_rls_foundation_fixture?select=owner_id&limit=1',
+    config.url,
+  );
   async function request(headers) {
-    return globalThis.fetch(root, {
+    return globalThis.fetch(endpoint, {
       headers,
       redirect: 'error',
       signal: globalThis.AbortSignal.timeout(15000),
@@ -42,11 +47,11 @@ async function verify() {
 
   const valid = await request({
     apikey: config.publishableKey,
-    accept: 'application/openapi+json',
+    accept: 'application/json',
   });
-  assert.equal(valid.status, 200, 'public Data API request failed');
-  const spec = await valid.json();
-  assert.ok(spec.swagger || spec.openapi, 'expected Data API OpenAPI response');
+  assert.equal(valid.status, 404, 'expected removed fixture response');
+  const missingTable = await valid.json();
+  assert.equal(missingTable.code, 'PGRST205', 'expected PostgREST response');
 
   const privateSchema = await request({
     apikey: config.publishableKey,
@@ -77,7 +82,7 @@ async function verify() {
   assert.equal(probe.status, 404, 'removed fixture unexpectedly reachable');
   assert.equal(probe.error?.code, 'PGRST205', 'unexpected SDK response');
 
-  log('LIVE_DATA_API_PASS: authorized public root and rejected invalid keys');
+  log('LIVE_DATA_API_PASS: PostgREST reached; invalid keys rejected');
   log('PRIVATE_SCHEMA_API_DENIAL_PASS');
   log('SDK_REMOVED_FIXTURE_DENIAL_PASS');
 }
