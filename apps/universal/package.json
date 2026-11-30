@@ -12,11 +12,15 @@
     "doctor": "expo-doctor"
   },
   "dependencies": {
+    "@expo-google-fonts/poppins": "0.4.1",
+    "@expo-google-fonts/tajawal": "0.4.1",
     "@expo/log-box": "57.0.5",
     "@expo/metro-runtime": "57.0.19",
     "@mamoor/config": "workspace:*",
+    "@mamoor/ui": "workspace:*",
     "expo": "57.0.34",
     "expo-constants": "57.0.25",
+    "expo-font": "57.0.4",
     "expo-linking": "57.0.14",
     "expo-router": "57.0.32",
     "expo-status-bar": "57.0.1",

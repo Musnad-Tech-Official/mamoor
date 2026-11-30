@@ -10,4 +10,7 @@ independently approved foreground/background combinations.
 
 Run `pnpm --filter @mamoor/ui test` for measured contrast and scale tests. The
 matrix covers declared text and essential UI pairs, not general WCAG compliance.
-Theme preference and fonts are added in subsequent foundation tasks.
+Font roles are defined in the shared typography module. Use the app font
+provider's status with `fontFamily` to select the correct language and weight;
+loading or failure deliberately falls back to platform fonts. See
+[font provenance](src/typography/NOTICES.md). Theme management follows.
