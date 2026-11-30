@@ -1,0 +1,40 @@
+name: EXEC-BATCH-002 bounded environment recheck
+on:
+  push:
+    branches: ['batch/EXEC-BATCH-002-resume']
+    paths: ['.github/workflows/exec-batch-002-verify.yml']
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact tools and browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/diagnostic"
+          mkdir -p "$E"
+          test "$(node --version)" = v22.23.5
+          npm ping
+          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --save-exact pnpm@11.29.0 playwright@1.65.1
+          test "$("$RUNNER_TEMP/tools/node_modules/.bin/pnpm" --version)" = 11.29.0
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          cd "$RUNNER_TEMP/tools"
+          node <<'NODE' | tee "$E/browser.txt"
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const b=await chromium.launch({executablePath:process.env.CHROME,headless:true});
+            try{const p=await b.newPage();await p.setContent('<button>معمور</button>');await p.keyboard.press('Tab');assert.equal(await p.locator(':focus').innerText(),'معمور');console.log('BROWSER_PASS',b.version());}finally{await b.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+          node --version | tee "$E/node.txt"
+          for pkg in expo-font expo-system-ui @expo-google-fonts/tajawal @expo-google-fonts/poppins; do
+            npm view "$pkg" version license dist.integrity --json | tee -a "$E/metadata.txt"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exec-batch-002-resume-diagnostic
+          path: ${{ runner.temp }}/diagnostic/
+          retention-days: 1
