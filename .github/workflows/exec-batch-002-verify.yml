@@ -1,4 +1,4 @@
-name: TASK-009 verify actual web font bytes and fallback
+name: TASK-010 theme verification
 on:
   push:
     branches: ['batch/EXEC-BATCH-002-resume']
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  typography:
+  theme:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Generate lock, verify exact fonts and test
+      - name: Generate actual lock and verify scoped theme
         shell: bash
         run: |
           set -euo pipefail
@@ -26,42 +26,20 @@ jobs:
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
           echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
           test "$(pnpm --version)" = 11.29.0
-          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          test "$(git hash-object pnpm-lock.yaml)" = 7a1ef16b672794466f28d1421305c7db1734a0fc
+          pnpm install --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff -- pnpm-lock.yaml | tee "$E/lock.diff"
           git hash-object pnpm-lock.yaml | tee "$E/lock-blob.txt"
           cp pnpm-lock.yaml "$E/"
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           pnpm --filter @mamoor/ui test | tee "$E/tests.txt"
           pnpm run typecheck
           pnpm run lint
-          pnpm exec prettier --write apps/universal/src/providers/FontProvider.tsx
-          git diff -- apps/universal/src/providers/FontProvider.tsx | tee "$E/format.diff"
-          git hash-object apps/universal/src/providers/FontProvider.tsx | tee "$E/provider-blob.txt"
-          cp apps/universal/src/providers/FontProvider.tsx "$E/"
           pnpm run format:check
           pnpm --filter @mamoor/universal exec expo install --check
           pnpm --filter @mamoor/universal run doctor
           pnpm audit --json > "$E/audit.json"
-          python3 - <<'PY'
-          import pathlib,hashlib
-          base=pathlib.Path('apps/universal/node_modules/@expo-google-fonts')
-          expected={
-            'tajawal/400Regular/Tajawal_400Regular.ttf':'386997fcfcd22020b47265f9c02587791867e4df5f74a36be36ad6264a50d321',
-            'tajawal/500Medium/Tajawal_500Medium.ttf':'645a2a68685c36fb22ab6be730fc14a733111dc02feed6191ee2c20f3f4ea7df',
-            'tajawal/700Bold/Tajawal_700Bold.ttf':'ca2c8ca040b6725b6b058c8470fe5bbf5c4c2b77356fe8c38c41716decb206bd',
-            'poppins/400Regular/Poppins_400Regular.ttf':'707fdc5c8bab57a90061c6a8ed7b70d5ffb82fc810e994e79f90bace890c255a',
-            'poppins/500Medium/Poppins_500Medium.ttf':'8d909883de81344e0fbcfef30e931872e92d9aeecdf85b6dcf6e0b28c078e98e',
-            'poppins/600SemiBold/Poppins_600SemiBold.ttf':'248c0244b350ec68880996aa6be6d7796274b49992d5fcbbefe251906aa4ea36',
-            'poppins/700Bold/Poppins_700Bold.ttf':'7219547ee25334cbac0fe4b3acf0bf631e48ebb622c71af038edaaa652c60875'}
-          for f,sha in expected.items():
-              assert hashlib.sha256((base/f).read_bytes()).hexdigest()==sha
-              print(f,sha)
-          for family in ('tajawal','poppins'):
-              for license in ('LICENSE','LICENSE_FONT'):
-                  assert (base/family/license).is_file()
-          print('FONT_INTEGRITY_PASS')
-          PY
-      - name: Test actual runtime font loading and fallback on temporary fixture
+          node -e 'const p=require("./apps/universal/node_modules/expo-system-ui/package.json"); if(p.version!=="57.0.4"||p.license!=="MIT")process.exit(1);console.log(p.version,p.license)'
+      - name: Test actual provider and OS appearance changes
         shell: bash
         run: |
           set -euo pipefail
@@ -71,22 +49,19 @@ jobs:
           cp "$D/index.tsx" "$RUNNER_TEMP/original-index.tsx"
           trap 'cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"' EXIT
           cat > "$D/index.tsx" <<'TSX'
-          import { fontFamily } from '@mamoor/ui';
-          import { Text, View } from 'react-native';
-          import { useFontStatus } from '../providers/FontProvider';
+          import { Pressable, Text, View } from 'react-native';
+          import { useTheme } from '../providers/ThemeProvider';
           export default function Fixture() {
-            const status = useFontStatus();
-            return <View style={{padding:24,gap:12}}>
-              <Text testID="font-status">{status}</Text>
-              <Text testID="arabic" style={{fontFamily:fontFamily('ar','heading',status),fontSize:28}}>معمور لتعليم القرآن الكريم</Text>
-              <Text testID="english" style={{fontFamily:fontFamily('en','body',status),fontSize:20}}>Mamoor Quran education</Text>
-              <Text><Text testID="mixed-ar" style={{fontFamily:fontFamily('ar','body',status),fontSize:18}}>حلقة القرآن </Text><Text testID="mixed-en" style={{fontFamily:fontFamily('en','body',status),fontSize:18}}>Mamoor 123</Text></Text>
+            const { preference, theme, colors, setPreference } = useTheme();
+            return <View testID="surface" style={{flex:1,backgroundColor:colors.background,padding:24,gap:12}}>
+              <Text testID="theme" style={{color:colors.text}}>{preference}:{theme}</Text>
+              {(['light','dark','system'] as const).map(p=><Pressable key={p} accessibilityRole="button" onPress={()=>setPreference(p)} style={{minHeight:48,backgroundColor:colors.action}}><Text style={{color:colors.onAction}}>{p}</Text></Pressable>)}
             </View>;
           }
           TSX
-          pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-font" > "$E/export.txt" 2>&1
+          pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/export-theme" > "$E/export.txt" 2>&1
           export CHROME="$(command -v google-chrome || command -v chromium)"
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-font" > "$E/http.txt" 2>&1 &
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/export-theme" > "$E/http.txt" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true; cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"' EXIT
           for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ -o /dev/null; then break; fi; sleep 1; done
@@ -96,36 +71,32 @@ jobs:
           (async()=>{
             const b=await chromium.launch({executablePath:process.env.CHROME,headless:true});
             try{
-              const p=await b.newPage({viewport:{width:768,height:1024}});
+              const p=await b.newPage({colorScheme:'light'});
               const errors=[],bad=[];
               p.on('pageerror',e=>errors.push(e.message));
               p.on('response',r=>{if(r.status()>=400&&!r.url().endsWith('/favicon.ico'))bad.push([r.url(),r.status()])});
               await p.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle'});
-              await p.getByTestId('font-status').getByText('ready',{exact:true}).waitFor({timeout:30000});
-              const fonts=await p.evaluate(()=>Array.from(document.fonts).map(f=>({family:f.family,status:f.status})));
-              console.log('document.fonts',JSON.stringify(fonts));
-              for(const n of ['Tajawal_400Regular','Tajawal_500Medium','Tajawal_700Bold','Poppins_400Regular','Poppins_500Medium','Poppins_600SemiBold','Poppins_700Bold'])assert.ok(fonts.some(f=>f.family.replace(/["']/g,'')===n&&f.status==='loaded'),n);
-              const cdp=await p.context().newCDPSession(p);
-              await cdp.send('DOM.enable');await cdp.send('CSS.enable');
-              const {root}=await cdp.send('DOM.getDocument');
-              for(const [id,expected] of [['arabic','Tajawal'],['english','Poppins'],['mixed-ar','Tajawal'],['mixed-en','Poppins']]){
-                const {nodeId}=await cdp.send('DOM.querySelector',{nodeId:root.nodeId,selector:'[data-testid="'+id+'"]'});
-                const {fonts}=await cdp.send('CSS.getPlatformFontsForNode',{nodeId});
-                console.log(id,JSON.stringify(fonts));assert.ok(fonts.some(f=>f.familyName.includes(expected)&&f.isCustomFont&&f.glyphCount>0),id);
+              async function check(pref,theme){
+                await p.getByTestId('theme').getByText(pref+':'+theme,{exact:true}).waitFor();
+                const color=await p.getByTestId('surface').evaluate(e=>getComputedStyle(e).backgroundColor);
+                assert.equal(color,theme==='light'?'rgb(245, 239, 227)':'rgb(24, 35, 30)');
+                console.log(pref,theme,color);
               }
+              await check('system','light');
+              await p.emulateMedia({colorScheme:'dark'});await check('system','dark');
+              await p.emulateMedia({colorScheme:'light'});await check('system','light');
+              await p.getByRole('button',{name:'dark',exact:true}).click();await check('dark','dark');
+              await p.emulateMedia({colorScheme:'dark'});await check('dark','dark');
+              await p.emulateMedia({colorScheme:'light'});await check('dark','dark');
+              await p.getByRole('button',{name:'light',exact:true}).click();await check('light','light');
+              await p.emulateMedia({colorScheme:'dark'});await check('light','light');
+              await p.getByRole('button',{name:'system',exact:true}).click();await check('system','dark');
+              await p.emulateMedia({colorScheme:'light'});await check('system','light');
+              await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/theme-light.png'});
+              await p.emulateMedia({colorScheme:'dark'});await check('system','dark');
+              await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/theme-dark.png'});
               assert.deepEqual(errors,[]);assert.deepEqual(bad,[]);
-              await p.screenshot({path:process.env.RUNNER_TEMP+'/evidence/font-preview.png'});
-              await p.close();
-              const q=await b.newPage();
-              await q.route('**/*.ttf*',route=>route.abort());
-              await q.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle'});
-              await q.getByTestId('font-status').getByText('fallback',{exact:true}).waitFor({timeout:30000});
-              assert.ok((await q.getByTestId('arabic').innerText()).includes('معمور'));
-              const f=await q.getByTestId('arabic').evaluate(e=>getComputedStyle(e).fontFamily);
-              assert.ok(!f.includes('Tajawal'),f);
-              console.log('ACTUAL_FALLBACK_PASS',f);
-              await q.screenshot({path:process.env.RUNNER_TEMP+'/evidence/fallback.png'});
-              console.log('FONT_BROWSER_PASS');
+              console.log('PROVIDER_RUNTIME_PASS');
             }finally{await b.close();}
           })().catch(e=>{console.error(e);process.exitCode=1});
           NODE
@@ -133,32 +104,11 @@ jobs:
           cp "$RUNNER_TEMP/original-index.tsx" "$D/index.tsx"
           trap - EXIT
           git diff --exit-code -- "$D/index.tsx"
-      - name: Prepare TASK-010 compatible system UI provenance
-        shell: bash
-        run: |
-          set -euo pipefail
-          E="$RUNNER_TEMP/evidence"
-          mkdir -p "$RUNNER_TEMP/system-ui"
-          npm view expo-system-ui@57.0.4 version license repository dist.integrity dependencies peerDependencies --json | tee "$E/system-ui-metadata.json"
-          npm pack expo-system-ui@57.0.4 --ignore-scripts --pack-destination "$RUNNER_TEMP/system-ui" --json > "$E/system-ui-pack.json"
-          python3 - <<'PY'
-          import pathlib,hashlib,base64,tarfile,json,os
-          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          meta=json.loads((temp/'evidence/system-ui-metadata.json').read_text())
-          p=temp/'system-ui/expo-system-ui-57.0.4.tgz'
-          assert 'sha512-'+base64.b64encode(hashlib.sha512(p.read_bytes()).digest()).decode()==meta['dist.integrity']
-          with tarfile.open(p) as t:
-              p=json.load(t.extractfile('package/package.json'))
-              assert p['version']=='57.0.4' and p['license']=='MIT'
-              lic=t.extractfile('package/LICENSE').read()
-              (temp/'evidence/system-ui-LICENSE.txt').write_bytes(lic)
-              print('SYSTEM_UI_VERIFIED',meta['dist.integrity'],lic[:160].decode())
-          PY
       - name: Save evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: task-009-evidence
+          name: task-010-evidence
           path: ${{ runner.temp }}/evidence/
           retention-days: 1
           if-no-files-found: error

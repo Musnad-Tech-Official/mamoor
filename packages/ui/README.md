@@ -13,4 +13,6 @@ matrix covers declared text and essential UI pairs, not general WCAG compliance.
 Font roles are defined in the shared typography module. Use the app font
 provider's status with `fontFamily` to select the correct language and weight;
 loading or failure deliberately falls back to platform fonts. See
-[font provenance](src/typography/NOTICES.md). Theme management follows.
+[font provenance](src/typography/NOTICES.md). Theme resolution is shared; the app provider defaults to system and keeps
+explicit preferences in memory. No preference persistence or account UI is
+implemented in this foundation.
