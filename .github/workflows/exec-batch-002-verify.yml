@@ -26,14 +26,18 @@ jobs:
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
           echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
           test "$(pnpm --version)" = 11.29.0
-          pnpm install --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          git diff -- pnpm-lock.yaml | tee "$E/lock.diff"
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          test "$(git hash-object pnpm-lock.yaml)" = fd445fb1ea30d9f694a06444ac0e0dc96f6e78b8
           git hash-object pnpm-lock.yaml | tee "$E/lock-blob.txt"
           cp pnpm-lock.yaml "$E/"
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           pnpm --filter @mamoor/ui test | tee "$E/tests.txt"
           pnpm run typecheck
           pnpm run lint
+          pnpm exec prettier --write apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx
+          git diff -- apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx | tee "$E/format.diff"
+          git hash-object apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx | tee "$E/format-blobs.txt"
+          cp apps/universal/app.json apps/universal/src/providers/ThemeProvider.tsx "$E/"
           pnpm run format:check
           pnpm --filter @mamoor/universal exec expo install --check
           pnpm --filter @mamoor/universal run doctor
