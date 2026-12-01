@@ -49,11 +49,6 @@ jobs:
           p.write_text(s.replace('overrides:\n', "overrides:\n  'cross-spawn@7.0.6': 7.1.2\n", 1))
           PY
           pnpm install --lockfile-only --ignore-scripts --strict-peer-dependencies
-          echo 'INITIAL_CROSS_SPAWN_RESOLUTIONS'
-          grep -E '^  cross-spawn@|^      cross-spawn:' pnpm-lock.yaml
-          if grep -q 'cross-spawn@7.0.6:' pnpm-lock.yaml; then
-            pnpm update cross-spawn --depth Infinity --lockfile-only --ignore-scripts --strict-peer-dependencies
-          fi
           echo 'TARGETED_CROSS_SPAWN_RESOLUTIONS'
           grep -E '^  cross-spawn@|^      cross-spawn:' pnpm-lock.yaml
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
@@ -61,7 +56,10 @@ jobs:
           from pathlib import Path
           import json, subprocess
           s=Path('pnpm-lock.yaml').read_text()
-          assert 'cross-spawn@7.0.6:' not in s and 'cross-spawn@7.1.2:' in s
+          lines = s.splitlines()
+          assert '  cross-spawn@7.0.6:' not in lines
+          assert '  cross-spawn@7.1.2:' in lines
+          assert all(l.strip() == 'cross-spawn: 7.1.2' for l in lines if l.startswith('      cross-spawn:'))
           assert set(subprocess.check_output(['git','diff','--name-only'], text=True).splitlines()) == {'pnpm-workspace.yaml','pnpm-lock.yaml'}
           for file in ('pnpm-workspace.yaml', 'pnpm-lock.yaml'):
               print('MAMOOR_CANDIDATE_BLOB ' + file + ' ' + subprocess.check_output(['git','hash-object',file],text=True).strip())
