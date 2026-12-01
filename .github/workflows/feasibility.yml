@@ -32,15 +32,16 @@ jobs:
           "$sdkmanager_path" --version
           "$sdkmanager_path" --sdk_root="$sdk" --install "emulator" "system-images;android-36;google_apis;x86_64" </dev/null
           export PATH="$sdk/emulator:$sdk/platform-tools:$PATH"
-          # Restore the missing official Ubuntu runtime locally; no system install.
-          apt-cache policy libpulse0
-          candidate="$(apt-cache policy libpulse0 | awk '/Candidate:/ {print $2; exit}')"
-          test -n "$candidate" && test "$candidate" != "(none)"
+          # Resolve the official Ubuntu dependency closure without installing system packages.
           deps="$RUNNER_TEMP/mamoor-emulator-deps"
           mkdir -p "$deps/download" "$deps/root"
+          apt-get -s --no-install-recommends install libpulse0 libsndfile1 libasyncns0 | tee "$deps/apt-plan.txt"
+          if grep -q '^Remv ' "$deps/apt-plan.txt"; then exit 1; fi
+          mapfile -t packages < <(awk '/^Inst / { for (i=3;i<=NF;i++) if ($i ~ /^\(/) {sub(/^\(/,"",$i); print $2 "=" $i; break} }' "$deps/apt-plan.txt")
+          test "${#packages[@]}" -gt 0
           (
             cd "$deps/download"
-            apt-get download "libpulse0=$candidate"
+            apt-get download "${packages[@]}"
             for package in ./*.deb; do dpkg-deb -x "$package" "$deps/root"; done
           )
           pulse="$(find "$deps/root" -name libpulse.so.0 -print -quit)"
@@ -49,7 +50,9 @@ jobs:
           export LD_LIBRARY_PATH="$libdir:$libdir/pulseaudio${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
           test -x "$qemu"
-          LD_LIBRARY_PATH="$sdk/emulator/lib64:$LD_LIBRARY_PATH" ldd "$qemu" | tee "$RUNNER_TEMP/mamoor-qemu-ldd.txt"
+          qtlib="$(find "$sdk/emulator" -name libQt6CoreAndroidEmu.so.6 -print -quit)"
+          test -n "$qtlib" && test -e "$qtlib"
+          LD_LIBRARY_PATH="$sdk/emulator/lib64:$(dirname "$qtlib"):$LD_LIBRARY_PATH" ldd "$qemu" | tee "$RUNNER_TEMP/mamoor-qemu-ldd.txt"
           if grep -q 'not found' "$RUNNER_TEMP/mamoor-qemu-ldd.txt"; then
             echo MAMOOR_ANDROID_RUNTIME_UNRESOLVED
             exit 1
