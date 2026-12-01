@@ -10,7 +10,8 @@
   "scripts": {
     "typecheck": "pnpm -r --if-present run typecheck",
     "lint": "eslint . --max-warnings 0",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "test": "node --experimental-strip-types --test packages/config/tests/env.test.mjs && pnpm --filter @mamoor/ui test"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
