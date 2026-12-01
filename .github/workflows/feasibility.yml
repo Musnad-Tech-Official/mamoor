@@ -83,13 +83,24 @@ jobs:
           command -v pdftotext
           pdfinfo "$REPORT_OUT/synthetic.pdf"
           test "$(pdfinfo "$REPORT_OUT/synthetic.pdf" | awk '/^Pages:/{print $2}')" = 1
-          pdftotext "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/synthetic.txt"
-          grep -q 'Mamoor 2026' "$REPORT_OUT/synthetic.txt"
+          pdftotext -layout "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/synthetic.txt"
+          pdftotext -raw "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/synthetic-raw.txt"
+          pdffonts "$REPORT_OUT/synthetic.pdf"
           pdftoppm -jpeg -r 80 -singlefile "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/rendered"
           python3 - "$REPORT_OUT/rendered.jpg" <<'PY'
           import base64,sys
           s=base64.b64encode(open(sys.argv[1],'rb').read()).decode()
           chunks=[s[i:i+3000] for i in range(0,len(s),3000)]
           for i,c in enumerate(chunks): print('MAMOOR_REPORT_RENDER',i,len(chunks),c)
+          PY
+          python3 - "$REPORT_OUT/synthetic.txt" "$REPORT_OUT/synthetic-raw.txt" <<'PY'
+          import sys, pathlib, re, unicodedata
+          texts=[pathlib.Path(p).read_text() for p in sys.argv[1:]]
+          def normalize(s):
+              return re.sub(r'\s+', ' ', ''.join(c for c in unicodedata.normalize('NFKC',s) if unicodedata.category(c)!='Cf')).strip()
+          normalized=[normalize(t) for t in texts]
+          for s in normalized: print('MAMOOR_PDF_TEXT', repr(s))
+          assert any('Mamoor' in s and '2026' in s and '12.5' in s and len(re.findall(r'[\u0600-\u06ff]',s))>=30 for s in normalized), 'Mixed-direction text extraction incomplete'
+          print('MAMOOR_PDF_TEXT_PASS')
           PY
           git diff --exit-code -- pnpm-lock.yaml apps/universal
