@@ -1,4 +1,4 @@
-name: Mamoor protected authentication feasibility
+name: Mamoor disposable native compilation
 
 on:
   push:
@@ -8,148 +8,131 @@ permissions:
   contents: read
 
 concurrency:
-  group: mamoor-feasibility-auth
+  group: mamoor-feasibility-compile
   cancel-in-progress: false
 
+env:
+  CI: 'true'
+  EXPO_NO_DOTENV: '1'
+  EXPO_NO_TELEMETRY: '1'
+
 jobs:
-  protected-auth:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/batch/EXEC-BATCH-005'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    environment: mamoor-feasibility
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-24.04
+          - platform: ios
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
-      - name: Verify synthetic authentication and revoke sessions
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Install pinned workspace and verify dependency baseline
         shell: bash
-        env:
-          MAMOOR_DEV_SUPABASE_URL: ${{ secrets.MAMOOR_DEV_SUPABASE_URL }}
-          MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY }}
-          MAMOOR_FEASIBILITY_A_PASSWORD: ${{ secrets.MAMOOR_FEASIBILITY_A_PASSWORD }}
-          MAMOOR_FEASIBILITY_B_PASSWORD: ${{ secrets.MAMOOR_FEASIBILITY_B_PASSWORD }}
         run: |
           set -euo pipefail
-          node --input-type=module <<'NODE'
-          import { createHash, randomBytes } from 'node:crypto';
-          const e = process.env;
-          const expected = 'becf4213ace1130da783d8aa2c9f2c422763261a6b4e124ec9577d1d92c4936b';
-          const key = e.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY;
-          let stage = 'CONFIG';
-          const live = new Map();
-          let cleanupFailed = false;
-          const check = (ok) => { if (!ok) throw new Error('check'); };
-          const mark = (label) => console.log(label);
-          const ids = [];
-          const accounts = [
-            ['A', 'mamoor-feasibility-a@example.com', e.MAMOOR_FEASIBILITY_A_PASSWORD],
-            ['B', 'mamoor-feasibility-b@example.com', e.MAMOOR_FEASIBILITY_B_PASSWORD],
-          ];
-          let base;
-          async function call(path, { method = 'GET', token, body } = {}) {
-            const headers = { apikey: key, accept: 'application/json' };
-            if (token) headers.authorization = 'Bearer ' + token;
-            if (body !== undefined) headers['content-type'] = 'application/json';
-            const res = await fetch(new URL('/auth/v1/' + path, base), {
-              method, headers, redirect: 'error', signal: AbortSignal.timeout(15000),
-              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-            });
-            const raw = await res.text();
-            let data = null;
-            if (raw) { try { data = JSON.parse(raw); } catch {} }
-            return { status: res.status, data };
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/mamoor-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm audit
+          pnpm run typecheck
+          pnpm test
+          git diff --exit-code -- pnpm-lock.yaml
+      - name: Generate disposable native project
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test ! -e apps/universal/.env.local
+          test ! -d apps/universal/android
+          test ! -d apps/universal/ios
+          cp feasibility/ui/screen.tsx.txt apps/universal/src/app/index.tsx
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('apps/universal/app.json')
+          d=json.loads(p.read_text())
+          d['expo']['android']={'package':'org.mamoor.feasibility'}
+          d['expo']['ios']={'bundleIdentifier':'org.mamoor.feasibility'}
+          p.write_text(json.dumps(d, indent=2)+'\n')
+          PY
+          pnpm --filter @mamoor/universal run typecheck
+          pnpm --filter @mamoor/universal exec expo prebuild --platform "$PLATFORM" --no-install
+          test -d "apps/universal/$PLATFORM"
+          git diff --exit-code -- pnpm-lock.yaml
+          echo "MAMOOR_PREBUILD_PASS $PLATFORM"
+      - name: Compile Android debug APK without emulator
+        if: matrix.platform == 'android'
+        shell: bash
+        working-directory: apps/universal/android
+        run: |
+          set -euo pipefail
+          java -version
+          ./gradlew --version
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          python3 - "$apk" <<'PY'
+          import hashlib,sys,zipfile
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert 'AndroidManifest.xml' in z.namelist()
+              assert any(n.startswith('classes') and n.endswith('.dex') for n in z.namelist())
+          print('MAMOOR_ANDROID_APK_PASS bytes=',p.stat().st_size,'sha256=',hashlib.sha256(p.read_bytes()).hexdigest())
+          PY
+      - name: Compile and launch iOS simulator app
+        if: matrix.platform == 'ios'
+        shell: bash
+        working-directory: apps/universal/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          pod --version
+          pod install
+          test -s Podfile.lock
+          shasum -a 256 Podfile.lock
+          workspace="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          test -n "$workspace"
+          xcodebuild -list -workspace "$workspace"
+          derived="$RUNNER_TEMP/mamoor-ios-build"
+          xcodebuild -workspace "$workspace" -scheme Mamoor -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
+          app="$(find "$derived/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          test -s "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist" | grep -Fx org.mamoor.feasibility
+          echo MAMOOR_IOS_BINARY_PASS
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x.get("isAvailable") and x["name"].startswith("iPhone")))')"
+          cleanup() {
+            xcrun simctl terminate "$device" org.mamoor.feasibility >/dev/null 2>&1 || true
+            xcrun simctl uninstall "$device" org.mamoor.feasibility >/dev/null 2>&1 || true
+            xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
           }
-          function remember(label, data) {
-            if (typeof data?.access_token === 'string' && data.access_token) {
-              live.set(label, data.access_token);
-            }
-          }
-          function checkSession(data, email, id) {
-            check(typeof data?.access_token === 'string' && data.access_token.split('.').length === 3);
-            check(typeof data?.refresh_token === 'string' && data.refresh_token.length > 0);
-            check(data.user?.email === email && typeof data.user?.id === 'string');
-            if (id) check(data.user.id === id);
-            const claims = JSON.parse(Buffer.from(data.access_token.split('.')[1], 'base64url').toString('utf8'));
-            check(claims.sub === data.user.id && claims.role === 'authenticated');
-            check(Number.isFinite(claims.exp) && claims.exp > Date.now() / 1000);
-            check(typeof claims.session_id === 'string' && claims.session_id.length > 0);
-          }
-          async function logout(label, token) {
-            const response = await call('logout?scope=global', { method: 'POST', token });
-            check(response.status === 204 || response.status === 200);
-            live.delete(label);
-          }
-          try {
-            base = new URL(e.MAMOOR_DEV_SUPABASE_URL);
-            check(base.protocol === 'https:' && !base.username && !base.password &&
-              !base.port && base.pathname === '/' && !base.search && !base.hash);
-            check(createHash('sha256').update(base.origin).digest('hex') === expected);
-            check(typeof key === 'string' && key.startsWith('sb_publishable_'));
-            check(accounts.every(([, , password]) => typeof password === 'string' && password.length > 0));
-            check(accounts[0][2] !== accounts[1][2]);
-            mark('MAMOOR_PROTECTED_CONFIG_PASS');
-            stage = 'MISSING_AUTH';
-            check([401, 403].includes((await call('user')).status));
-            stage = 'INVALID_AUTH';
-            check([401, 403].includes((await call('user', { token: 'invalid-synthetic-jwt' })).status));
-            mark('MAMOOR_MISSING_INVALID_AUTH_DENIED');
-            stage = 'INVALID_PASSWORD';
-            const wrong = await call('token?grant_type=password', {
-              method: 'POST', body: { email: accounts[0][1], password: randomBytes(32).toString('hex') },
-            });
-            remember('A', wrong.data);
-            check([400, 401, 403].includes(wrong.status) && !wrong.data?.access_token);
-            mark('MAMOOR_INVALID_PASSWORD_DENIED');
-            for (const [label, email, password] of accounts) {
-              stage = 'LOGIN_' + label;
-              const signIn = await call('token?grant_type=password', { method: 'POST', body: { email, password } });
-              remember(label, signIn.data);
-              check(signIn.status === 200);
-              checkSession(signIn.data, email);
-              const id = signIn.data.user.id;
-              ids.push(id);
-              const current = await call('user', { token: signIn.data.access_token });
-              check(current.status === 200 && current.data?.id === id && current.data?.email === email);
-              mark('MAMOOR_LOGIN_' + label + '_PASS');
-              stage = 'REFRESH_' + label;
-              const renewed = await call('token?grant_type=refresh_token', {
-                method: 'POST', body: { refresh_token: signIn.data.refresh_token },
-              });
-              remember(label, renewed.data);
-              check(renewed.status === 200);
-              checkSession(renewed.data, email, id);
-              check(renewed.data.refresh_token !== signIn.data.refresh_token);
-              const renewedUser = await call('user', { token: renewed.data.access_token });
-              check(renewedUser.status === 200 && renewedUser.data?.id === id);
-              mark('MAMOOR_REFRESH_' + label + '_PASS');
-              stage = 'REVOKE_' + label;
-              await logout(label, renewed.data.access_token);
-              const revoked = await call('token?grant_type=refresh_token', {
-                method: 'POST', body: { refresh_token: renewed.data.refresh_token },
-              });
-              remember(label, revoked.data);
-              check([400, 401, 403].includes(revoked.status) && !revoked.data?.access_token);
-              mark('MAMOOR_REVOKED_REFRESH_' + label + '_DENIED');
-              stage = 'POST_LOGOUT_' + label;
-              const residual = await call('user', { token: renewed.data.access_token });
-              check([200, 401, 403].includes(residual.status));
-              if (residual.status === 200) check(residual.data?.id === id);
-              mark('MAMOOR_POST_LOGOUT_USER_' + label + (residual.status === 200 ? '_JWT_ACCEPTED' : '_DENIED'));
-            }
-            stage = 'DISTINCT_IDENTITIES';
-            check(ids.length === 2 && ids[0] !== ids[1]);
-            mark('MAMOOR_DISTINCT_IDENTITIES_PASS');
-            mark('MAMOOR_AUTH_REST_PROBE_PASS');
-          } catch {
-            console.error('MAMOOR_AUTH_PROBE_FAIL_' + stage);
-            process.exitCode = 1;
-          } finally {
-            for (const [label, token] of live) {
-              try { await logout(label, token); }
-              catch { cleanupFailed = true; }
-            }
-            if (cleanupFailed || live.size) {
-              console.error('MAMOOR_SESSION_CLEANUP_UNVERIFIED');
-              process.exitCode = 1;
-            } else {
-              mark('MAMOOR_SESSION_CLEANUP_REQUESTS_COMPLETE');
-            }
-          }
-          NODE
+          trap cleanup EXIT
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch "$device" org.mamoor.feasibility
+          sleep 5
+          xcrun simctl spawn "$device" launchctl list | grep -F org.mamoor.feasibility
+          echo MAMOOR_IOS_APP_LAUNCH_PASS
+      - name: Reconcile committed baseline and disposable changes
+        if: always()
+        shell: bash
+        run: |
+          git diff --exit-code -- pnpm-lock.yaml
+          git status --short
