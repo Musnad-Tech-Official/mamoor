@@ -1,4 +1,4 @@
-name: Mamoor feasibility Android readiness retry
+name: Mamoor feasibility report probe
 
 on:
   push:
@@ -8,36 +8,81 @@ permissions:
   contents: read
 
 concurrency:
-  group: mamoor-feasibility-android-readiness-${{ github.ref }}
+  group: mamoor-feasibility-reports-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  android-readiness:
-    name: feasibility-android-readiness
+  reports:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Discover SDK binaries and acceleration without changing runner permissions
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Verify pinned baseline and report-only dependencies
         shell: bash
         run: |
           set -euo pipefail
-          java -version
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          test -n "$sdk" && test -d "$sdk"
-          echo "MAMOOR_ANDROID_SDK_PRESENT"
-          adb_path="$(command -v adb || true)"
-          if [ -z "$adb_path" ] && [ -x "$sdk/platform-tools/adb" ]; then adb_path="$sdk/platform-tools/adb"; fi
-          emulator_path="$(command -v emulator || true)"
-          if [ -z "$emulator_path" ] && [ -x "$sdk/emulator/emulator" ]; then emulator_path="$sdk/emulator/emulator"; fi
-          sdkmanager_path="$(command -v sdkmanager || true)"
-          if [ -z "$sdkmanager_path" ]; then sdkmanager_path="$(find "$sdk/cmdline-tools" -maxdepth 4 -type f -name sdkmanager -print -quit 2>/dev/null || true)"; fi
-          if [ -n "$sdkmanager_path" ]; then echo MAMOOR_SDKMANAGER_PRESENT; "$sdkmanager_path" --version; else echo MAMOOR_SDKMANAGER_ABSENT; fi
-          if [ -d "$sdk/platforms" ]; then ls -1 "$sdk/platforms"; fi
-          if [ -d "$sdk/system-images" ]; then find "$sdk/system-images" -maxdepth 3 -type d | sed -n '1,25p'; else echo MAMOOR_ANDROID_SYSTEM_IMAGES_ABSENT; fi
-          if [ -e /dev/kvm ]; then ls -l /dev/kvm; else echo MAMOOR_ANDROID_KVM_ABSENT; fi
-          if [ -n "$adb_path" ]; then "$adb_path" version; echo MAMOOR_ADB_PRESENT; else echo MAMOOR_ADB_ABSENT; fi
-          if [ -n "$emulator_path" ]; then
-            "$emulator_path" -version
-            if "$emulator_path" -accel-check; then echo MAMOOR_ANDROID_ACCEL_AVAILABLE; else echo MAMOOR_ANDROID_ACCEL_UNAVAILABLE; exit 1; fi
-          else echo MAMOOR_ANDROID_EMULATOR_ABSENT; exit 1; fi
-          test -n "$adb_path" && test -n "$sdkmanager_path"
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+          dir="$RUNNER_TEMP/report-tools"
+          mkdir -p "$dir"
+          printf '%s\n' '{"name":"mamoor-feasibility-reports","version":"1.0.0","private":true,"dependencies":{"exceljs":"4.4.0","playwright":"1.65.1"}}' > "$dir/package.json"
+          npm --prefix "$dir" install --package-lock-only --ignore-scripts
+          sha256sum "$dir/package-lock.json" > "$RUNNER_TEMP/report-lock.sha"
+          npm --prefix "$dir" audit --audit-level=low
+          npm --prefix "$dir" ci --ignore-scripts
+          sha256sum -c "$RUNNER_TEMP/report-lock.sha"
+          echo "MAMOOR_REPORT_LOCK_SHA $(sha256sum "$dir/package-lock.json" | cut -d' ' -f1)"
+          for pkg in exceljs playwright; do
+            node -e 'const p=require(process.argv[1]);if(p.license!=="MIT"&&p.license!=="Apache-2.0")process.exit(1);console.log("MAMOOR_REPORT_LICENSE",p.name,p.version,p.license)' "$dir/node_modules/$pkg/package.json"
+            test -s "$dir/node_modules/$pkg/LICENSE"
+          done
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mamoor-browsers"
+          "$dir/node_modules/.bin/playwright" install chromium
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          echo "REPORT_TOOLS_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Generate and verify synthetic PDF and Excel
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REPORT_OUT="$RUNNER_TEMP/mamoor-report-output"
+          mkdir -p "$REPORT_OUT"
+          export TAJAWAL_FONT="$(find -L apps/universal/node_modules/@expo-google-fonts/tajawal -name 'Tajawal_400Regular.ttf' -print -quit)"
+          test -s "$TAJAWAL_FONT"
+          test "$(sha256sum "$TAJAWAL_FONT" | cut -d' ' -f1)" = 386997fcfcd22020b47265f9c02587791867e4df5f74a36be36ad6264a50d321
+          cp feasibility/reports/probe.mjs.txt "$RUNNER_TEMP/probe.mjs"
+          node "$RUNNER_TEMP/probe.mjs"
+          python3 - "$REPORT_OUT/synthetic.xlsx" <<'PY'
+          import sys, zipfile, xml.etree.ElementTree as ET
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              root = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
+              ns = {'x': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+              assert len(root.findall('.//x:f', ns)) == 0
+              assert root.find('.//x:sheetView', ns).attrib.get('rightToLeft') in ('1','true')
+              assert len(root.findall('.//x:c', ns)) >= 13
+          print('MAMOOR_XLSX_XML_PASS no formula elements')
+          PY
+          command -v pdfinfo
+          command -v pdftoppm
+          command -v pdftotext
+          pdfinfo "$REPORT_OUT/synthetic.pdf"
+          test "$(pdfinfo "$REPORT_OUT/synthetic.pdf" | awk '/^Pages:/{print $2}')" = 1
+          pdftotext "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/synthetic.txt"
+          grep -q 'Mamoor 2026' "$REPORT_OUT/synthetic.txt"
+          pdftoppm -jpeg -r 80 -singlefile "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/rendered"
+          python3 - "$REPORT_OUT/rendered.jpg" <<'PY'
+          import base64,sys
+          s=base64.b64encode(open(sys.argv[1],'rb').read()).decode()
+          chunks=[s[i:i+3000] for i in range(0,len(s),3000)]
+          for i,c in enumerate(chunks): print('MAMOOR_REPORT_RENDER',i,len(chunks),c)
+          PY
+          git diff --exit-code -- pnpm-lock.yaml apps/universal

@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+
+const require = createRequire(join(process.env.REPORT_TOOLS_DIR, 'package.json'));
+const ExcelJS = require('exceljs');
+const { chromium } = require('playwright');
+assert.equal(require('exceljs/package.json').version, '4.4.0');
+assert.equal(require('playwright/package.json').version, '1.65.1');
+const output = process.env.REPORT_OUT;
+const records = [
+  { name: 'طالب تجريبي ١', score: 18, date: new Date('2026-11-01T00:00:00.000Z'), note: 'حضور مكتمل' },
+  { name: 'طالب تجريبي ٢', score: 12.5, date: new Date('2026-11-02T00:00:00.000Z'), note: 'Mamoor 2026 — مراجعة' },
+];
+const strings = ['=1+1', '+2+2', '-3+3', '@SUM(1,1)', '\t=1+1'];
+const workbook = new ExcelJS.Workbook();
+const sheet = workbook.addWorksheet('تقرير تجريبي', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
+sheet.columns = [
+  { header: 'الطالب', key: 'name', width: 25 },
+  { header: 'الدرجة', key: 'score', width: 14 },
+  { header: 'التاريخ', key: 'date', width: 18, style: { numFmt: 'yyyy-mm-dd' } },
+  { header: 'ملاحظة', key: 'note', width: 35 },
+];
+sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFCF5' } };
+sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF153F32' } };
+for (const row of records) sheet.addRow(row);
+strings.forEach((value, i) => { sheet.getCell('D' + (5 + i)).value = value; });
+const xlsxPath = join(output, 'synthetic.xlsx');
+const excelStart = performance.now();
+await workbook.xlsx.writeFile(xlsxPath);
+const reopened = new ExcelJS.Workbook();
+await reopened.xlsx.readFile(xlsxPath);
+const result = reopened.getWorksheet('تقرير تجريبي');
+assert.equal(result.views[0].rightToLeft, true);
+for (const [i, row] of records.entries()) {
+  const n = i + 2;
+  assert.equal(result.getCell('A' + n).value, row.name);
+  assert.equal(result.getCell('B' + n).value, row.score);
+  assert.equal(result.getCell('B' + n).type, ExcelJS.ValueType.Number);
+  assert.equal(result.getCell('C' + n).type, ExcelJS.ValueType.Date);
+  assert.equal(result.getCell('C' + n).value.toISOString(), row.date.toISOString());
+  assert.equal(result.getCell('D' + n).value, row.note);
+}
+strings.forEach((value, i) => {
+  const cell = result.getCell('D' + (5 + i));
+  assert.equal(cell.type, ExcelJS.ValueType.String);
+  assert.equal(cell.value, value);
+  assert.equal(cell.formula, undefined);
+});
+const sha = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+console.log('MAMOOR_XLSX_PASS', JSON.stringify({ bytes: statSync(xlsxPath).size, sha256: sha(xlsxPath), typedRecords: 2, safeTextCases: 5, rtl: true, writeAndReadMs: Math.round(performance.now() - excelStart) }));
+const font = readFileSync(process.env.TAJAWAL_FONT).toString('base64');
+const pdfPath = join(output, 'synthetic.pdf');
+const pdfStart = performance.now();
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 794, height: 1123 } });
+  await page.route('**/*', route => /^(data:|about:|blob:)/.test(route.request().url()) ? route.continue() : route.abort());
+  await page.setContent(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>
+    @font-face{font-family:TajawalProbe;src:url(data:font/ttf;base64,${font}) format('truetype')}
+    @page{size:A4;margin:18mm} *{box-sizing:border-box} body{font:16px TajawalProbe,sans-serif;color:#282a24;margin:0}
+    h1{font-size:25px;color:#153f32;margin:0 0 12px} p{margin:0 0 14px}
+    table{width:100%;border-collapse:collapse;table-layout:fixed} th,td{padding:10px;border:1px solid #b3a78f;text-align:right;overflow-wrap:anywhere}
+    th{background:#153f32;color:white} tr:nth-child(2n){background:#f5efe3}
+    .num{text-align:center;direction:ltr;unicode-bidi:isolate} footer{margin-top:20px;border-top:1px solid #b3a78f;padding-top:10px;color:#665a49}
+  </style></head><body><h1>معمور — تقرير تجريبي</h1><p>حلقة اصطناعية، بيانات للاختبار فقط</p>
+  <table><thead><tr><th>الطالب</th><th>الدرجة</th><th>التاريخ</th><th>ملاحظة</th></tr></thead><tbody>
+  <tr><td>طالب تجريبي ١</td><td class="num">18</td><td class="num">2026-11-01</td><td>حضور مكتمل</td></tr>
+  <tr><td>طالب تجريبي ٢</td><td class="num">12.5</td><td class="num">2026-11-02</td><td>مراجعة — <bdi dir="ltr">Mamoor 2026</bdi></td></tr>
+  </tbody></table><footer>نموذج للتحقق التقني — لا يحتوي على بيانات حقيقية</footer></body></html>`, { waitUntil: 'load' });
+  await page.evaluate(async () => { await document.fonts.load('16px TajawalProbe', 'معمور'); await document.fonts.ready; });
+  const layout = await page.evaluate(() => ({ font: [...document.fonts].some(f => f.family === 'TajawalProbe' && f.status === 'loaded'), dir: getComputedStyle(document.documentElement).direction, overflow: document.documentElement.scrollWidth > innerWidth, tableClipping: [...document.querySelectorAll('td,th')].some(el => el.scrollWidth > el.clientWidth + 1) }));
+  assert(layout.font && layout.dir === 'rtl' && !layout.overflow && !layout.tableClipping, JSON.stringify(layout));
+  await page.pdf({ path: pdfPath, format: 'A4', printBackground: true, preferCSSPageSize: true });
+} finally { await browser.close(); }
+assert(readFileSync(pdfPath).subarray(0,5).toString() === '%PDF-');
+console.log('MAMOOR_PDF_GENERATED', JSON.stringify({ bytes: statSync(pdfPath).size, sha256: sha(pdfPath), generationMs: Math.round(performance.now() - pdfStart), nodeRssBytes: process.memoryUsage().rss }));
