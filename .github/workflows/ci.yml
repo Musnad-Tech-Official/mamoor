@@ -1,0 +1,40 @@
+name: Mamoor CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mamoor-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+
+jobs:
+  quality:
+    name: mamoor-quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify pinned toolchain and install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/mamoor-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(pnpm --version)" = 11.29.0
+          node --version
+          pnpm --version
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
