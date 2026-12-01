@@ -71,6 +71,13 @@ jobs:
               assert len(root.findall('.//x:c', ns)) >= 13
           print('MAMOOR_XLSX_XML_PASS no formula elements')
           PY
+          if ! command -v pdfinfo >/dev/null || ! command -v pdftoppm >/dev/null || ! command -v pdftotext >/dev/null; then
+            sudo -n apt-get update -qq
+            poppler_version="$(apt-cache policy poppler-utils | awk '/Candidate:/{print $2; exit}')"
+            test -n "$poppler_version" && test "$poppler_version" != '(none)'
+            sudo -n apt-get install -y --no-install-recommends "poppler-utils=$poppler_version"
+          fi
+          dpkg-query -W -f='${Package} ${Version}\n' poppler-utils
           command -v pdfinfo
           command -v pdftoppm
           command -v pdftotext
