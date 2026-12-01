@@ -9,6 +9,10 @@ const require = createRequire(join(process.env.REPORT_TOOLS_DIR, 'package.json')
 const ExcelJS = require('exceljs');
 const { chromium } = require('playwright');
 assert.equal(require('exceljs/package.json').version, '4.4.0');
+const excelRequire = createRequire(require.resolve('exceljs/package.json'));
+assert.equal(excelRequire('uuid/package.json').version, '11.1.1');
+assert.match(excelRequire('uuid').v4(), /^[0-9a-f-]{36}$/);
+console.log('MAMOOR_REPORT_UUID_PASS 11.1.1 CommonJS');
 assert.equal(require('playwright/package.json').version, '1.65.1');
 const output = process.env.REPORT_OUT;
 const records = [

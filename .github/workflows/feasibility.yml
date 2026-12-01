@@ -35,7 +35,7 @@ jobs:
           git diff --exit-code -- pnpm-lock.yaml
           dir="$RUNNER_TEMP/report-tools"
           mkdir -p "$dir"
-          printf '%s\n' '{"name":"mamoor-feasibility-reports","version":"1.0.0","private":true,"dependencies":{"exceljs":"4.4.0","playwright":"1.65.1"}}' > "$dir/package.json"
+          printf '%s\n' '{"name":"mamoor-feasibility-reports","version":"1.0.0","private":true,"dependencies":{"exceljs":"4.4.0","playwright":"1.65.1"},"overrides":{"exceljs":{"uuid":"11.1.1"}}}' > "$dir/package.json"
           npm --prefix "$dir" install --package-lock-only --ignore-scripts
           sha256sum "$dir/package-lock.json" > "$RUNNER_TEMP/report-lock.sha"
           npm --prefix "$dir" audit --audit-level=low
