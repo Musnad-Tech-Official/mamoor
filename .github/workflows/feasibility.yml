@@ -1,4 +1,4 @@
-name: Mamoor feasibility report probe
+name: Mamoor native readiness probe
 
 on:
   push:
@@ -8,99 +8,70 @@ permissions:
   contents: read
 
 concurrency:
-  group: mamoor-feasibility-reports-${{ github.ref }}
+  group: mamoor-feasibility-native-readiness-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  reports:
+  android-readiness:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: '22.23.5'
-          package-manager-cache: false
-      - name: Verify pinned baseline and report-only dependencies
+      - name: Verify and boot a disposable Android emulator
         shell: bash
         run: |
           set -euo pipefail
-          test "$(node --version)" = v22.23.5
-          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
-          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
-          test "$(pnpm --version)" = 11.29.0
-          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          git diff --exit-code -- pnpm-lock.yaml
-          dir="$RUNNER_TEMP/report-tools"
-          mkdir -p "$dir"
-          printf '%s\n' '{"name":"mamoor-feasibility-reports","version":"1.0.0","private":true,"dependencies":{"exceljs":"4.4.0","playwright":"1.65.1"},"overrides":{"exceljs":{"uuid":"11.1.1"}}}' > "$dir/package.json"
-          npm --prefix "$dir" install --package-lock-only --ignore-scripts
-          sha256sum "$dir/package-lock.json" > "$RUNNER_TEMP/report-lock.sha"
-          npm --prefix "$dir" audit --audit-level=low
-          npm --prefix "$dir" ci --ignore-scripts
-          sha256sum -c "$RUNNER_TEMP/report-lock.sha"
-          echo "MAMOOR_REPORT_LOCK_SHA $(sha256sum "$dir/package-lock.json" | cut -d' ' -f1)"
-          for pkg in exceljs playwright; do
-            node -e 'const p=require(process.argv[1]);if(p.license!=="MIT"&&p.license!=="Apache-2.0")process.exit(1);console.log("MAMOOR_REPORT_LICENSE",p.name,p.version,p.license)' "$dir/node_modules/$pkg/package.json"
-            test -s "$dir/node_modules/$pkg/LICENSE"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk" && test -d "$sdk"
+          java -version
+          id
+          test -r /dev/kvm && test -w /dev/kvm
+          sdkmanager_path="$(find "$sdk/cmdline-tools" -maxdepth 4 -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager_path"
+          avdmanager_path="$(dirname "$sdkmanager_path")/avdmanager"
+          test -x "$avdmanager_path"
+          "$sdkmanager_path" --version
+          "$sdkmanager_path" --sdk_root="$sdk" --install "emulator" "system-images;android-36;google_apis;x86_64" </dev/null
+          export PATH="$sdk/emulator:$sdk/platform-tools:$PATH"
+          emulator -version
+          emulator -accel-check
+          echo MAMOOR_ANDROID_ACCEL_PASS
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/mamoor-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          name=mamoor-feasibility-api36
+          printf 'no\n' | "$avdmanager_path" create avd -n "$name" -k "system-images;android-36;google_apis;x86_64"
+          cleanup() {
+            adb -s emulator-5554 emu kill >/dev/null 2>&1 || true
+            if [ -n "${emulator_pid:-}" ]; then kill "$emulator_pid" 2>/dev/null || true; wait "$emulator_pid" 2>/dev/null || true; fi
+            "$avdmanager_path" delete avd -n "$name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          emulator -avd "$name" -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          for attempt in $(seq 1 60); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then tail -n 35 "$RUNNER_TEMP/emulator.log"; exit 1; fi
+            if [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = "1" ]; then
+              echo "MAMOOR_ANDROID_BOOT_PASS api=$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')"
+              exit 0
+            fi
+            sleep 5
           done
-          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/mamoor-browsers"
-          "$dir/node_modules/.bin/playwright" install chromium
-          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
-          echo "REPORT_TOOLS_DIR=$dir" >> "$GITHUB_ENV"
-      - name: Generate and verify synthetic PDF and Excel
+          tail -n 35 "$RUNNER_TEMP/emulator.log"
+          exit 1
+  ios-readiness:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Verify and boot a disposable iOS simulator
         shell: bash
         run: |
           set -euo pipefail
-          export REPORT_OUT="$RUNNER_TEMP/mamoor-report-output"
-          mkdir -p "$REPORT_OUT"
-          export TAJAWAL_FONT="$(find -L apps/universal/node_modules/@expo-google-fonts/tajawal -name 'Tajawal_400Regular.ttf' -print -quit)"
-          test -s "$TAJAWAL_FONT"
-          test "$(sha256sum "$TAJAWAL_FONT" | cut -d' ' -f1)" = 386997fcfcd22020b47265f9c02587791867e4df5f74a36be36ad6264a50d321
-          cp feasibility/reports/probe.mjs.txt "$RUNNER_TEMP/probe.mjs"
-          node "$RUNNER_TEMP/probe.mjs"
-          python3 - "$REPORT_OUT/synthetic.xlsx" <<'PY'
-          import sys, zipfile, xml.etree.ElementTree as ET
-          with zipfile.ZipFile(sys.argv[1]) as z:
-              root = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
-              ns = {'x': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-              assert len(root.findall('.//x:f', ns)) == 0
-              assert root.find('.//x:sheetView', ns).attrib.get('rightToLeft') in ('1','true')
-              assert len(root.findall('.//x:c', ns)) >= 13
-          print('MAMOOR_XLSX_XML_PASS no formula elements')
-          PY
-          if ! command -v pdfinfo >/dev/null || ! command -v pdftoppm >/dev/null || ! command -v pdftotext >/dev/null; then
-            sudo -n apt-get update -qq
-            poppler_version="$(apt-cache policy poppler-utils | awk '/Candidate:/{print $2; exit}')"
-            test -n "$poppler_version" && test "$poppler_version" != '(none)'
-            sudo -n apt-get install -y --no-install-recommends "poppler-utils=$poppler_version"
-          fi
-          dpkg-query -W -f='${Package} ${Version}\n' poppler-utils
-          command -v pdfinfo
-          command -v pdftoppm
-          command -v pdftotext
-          pdfinfo "$REPORT_OUT/synthetic.pdf"
-          test "$(pdfinfo "$REPORT_OUT/synthetic.pdf" | awk '/^Pages:/{print $2}')" = 1
-          pdftotext -layout "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/synthetic.txt"
-          pdftotext -raw "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/synthetic-raw.txt"
-          pdffonts "$REPORT_OUT/synthetic.pdf"
-          pdftoppm -jpeg -r 80 -singlefile "$REPORT_OUT/synthetic.pdf" "$REPORT_OUT/rendered"
-          python3 - "$REPORT_OUT/rendered.jpg" <<'PY'
-          import base64,sys
-          s=base64.b64encode(open(sys.argv[1],'rb').read()).decode()
-          chunks=[s[i:i+3000] for i in range(0,len(s),3000)]
-          for i,c in enumerate(chunks): print('MAMOOR_REPORT_RENDER',i,len(chunks),c)
-          PY
-          python3 - "$REPORT_OUT/synthetic.txt" "$REPORT_OUT/synthetic-raw.txt" <<'PY'
-          import sys, pathlib, re, unicodedata
-          texts=[pathlib.Path(p).read_text() for p in sys.argv[1:]]
-          def normalize(s):
-              return re.sub(r'\s+', ' ', ''.join(c for c in unicodedata.normalize('NFKC',s) if unicodedata.category(c)!='Cf')).strip()
-          normalized=[normalize(t) for t in texts]
-          for s in normalized: print('MAMOOR_PDF_TEXT', repr(s))
-          assert any('Mamoor' in s and '2026' in s and '12.5' in s and len(re.findall(r'[\u0600-\u06ff]',s))>=30 for s in normalized), 'Mixed-direction text extraction incomplete'
-          print('MAMOOR_PDF_TEXT_PASS')
-          PY
-          git diff --exit-code -- pnpm-lock.yaml apps/universal
+          xcodebuild -version
+          xcrun simctl list runtimes
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x.get("isAvailable") and x["name"].startswith("iPhone")))' )"
+          test -n "$device"
+          trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true' EXIT
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl list devices booted
+          xcrun simctl spawn "$device" launchctl list >/dev/null
+          echo MAMOOR_IOS_BOOT_PASS
