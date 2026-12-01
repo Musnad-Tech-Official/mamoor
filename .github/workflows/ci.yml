@@ -49,6 +49,13 @@ jobs:
           p.write_text(s.replace('overrides:\n', "overrides:\n  'cross-spawn@7.0.6': 7.1.2\n", 1))
           PY
           pnpm install --lockfile-only --ignore-scripts --strict-peer-dependencies
+          echo 'INITIAL_CROSS_SPAWN_RESOLUTIONS'
+          grep -E '^  cross-spawn@|^      cross-spawn:' pnpm-lock.yaml
+          if grep -q 'cross-spawn@7.0.6:' pnpm-lock.yaml; then
+            pnpm update cross-spawn --depth Infinity --lockfile-only --ignore-scripts --strict-peer-dependencies
+          fi
+          echo 'TARGETED_CROSS_SPAWN_RESOLUTIONS'
+          grep -E '^  cross-spawn@|^      cross-spawn:' pnpm-lock.yaml
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           python3 - <<'PY'
           from pathlib import Path
@@ -80,7 +87,7 @@ jobs:
       - name: Lint
         run: pnpm run lint
       - name: Formatting
-        run: pnpm exec prettier --check --ignore-path .prettierignore .
+        run: pnpm run format:check
       - name: Unit tests
         run: pnpm test
       - name: Expo compatibility
