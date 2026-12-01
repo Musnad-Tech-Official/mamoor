@@ -76,30 +76,44 @@ jobs:
             const fontStatus = useFontStatus();
             const started = useRef(false);
             const [phase, setPhase] = useState<Phase>('loading');
+            const [failure, setFailure] = useState('');
             const [positions, setPositions] = useState<Record<string, number>>({});
             useEffect(() => {
               if (started.current) return;
               started.current = true;
+              let step = 'availability';
               async function run() {
                 ensure(await SecureStore.isAvailableAsync());
+                step = 'phase-read';
                 const prior = await SecureStore.getItemAsync(phaseKey);
                 if (prior === null) {
+                  step = 'initial-absence';
                   ensure(await SecureStore.getItemAsync(payloadKey) === null);
+                  step = 'payload-write';
                   await SecureStore.setItemAsync(payloadKey, sample);
+                  step = 'immediate-read';
                   ensure(await SecureStore.getItemAsync(payloadKey) === sample);
+                  step = 'phase-write';
                   await SecureStore.setItemAsync(phaseKey, 'written');
                   setPreference('light');
                   setPhase('write');
                 } else if (prior === 'written') {
+                  step = 'relaunch-read';
                   ensure(await SecureStore.getItemAsync(payloadKey) === sample);
+                  step = 'payload-delete';
                   await SecureStore.deleteItemAsync(payloadKey);
+                  step = 'deleted-absence';
                   ensure(await SecureStore.getItemAsync(payloadKey) === null);
+                  step = 'phase-update';
                   await SecureStore.setItemAsync(phaseKey, 'removed');
                   setPreference('dark');
                   setPhase('persist');
                 } else if (prior === 'removed') {
+                  step = 'relaunch-absence';
                   ensure(await SecureStore.getItemAsync(payloadKey) === null);
+                  step = 'phase-delete';
                   await SecureStore.deleteItemAsync(phaseKey);
+                  step = 'phase-absence';
                   ensure(await SecureStore.getItemAsync(phaseKey) === null);
                   setPreference('system');
                   setPhase('delete');
@@ -107,7 +121,9 @@ jobs:
                   throw new Error('unexpected phase');
                 }
               }
-              void run().catch(async () => {
+              void run().catch(async (error: unknown) => {
+                const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : 'UNCLASSIFIED';
+                setFailure(step + ' / ' + code);
                 try { await SecureStore.deleteItemAsync(payloadKey); await SecureStore.deleteItemAsync(phaseKey); } catch {}
                 setPhase('fail');
               });
@@ -122,14 +138,14 @@ jobs:
               Number.isFinite(ltrFirst) && Number.isFinite(ltrSecond) && ltrFirst < ltrSecond;
             const expectedTheme = phase === 'write' ? 'light' : phase === 'persist' ? 'dark' : system === 'dark' ? 'dark' : 'light';
             const expectedPreference = phase === 'write' ? 'light' : phase === 'persist' ? 'dark' : 'system';
-            const uiReady = fontStatus === 'ready' && rtl && ltr && theme === expectedTheme && preference === expectedPreference;
+            const uiReady = phase !== 'fail' && phase !== 'loading' && fontStatus === 'ready' && rtl && ltr && theme === expectedTheme && preference === expectedPreference;
             const phaseLabel = phase === 'write' ? 'WRITE READ PASS' : phase === 'persist' ? 'RELAUNCH READ DELETE PASS' : phase === 'delete' ? 'RELAUNCH ABSENCE CLEANUP PASS' : phase.toUpperCase();
             return (
               <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
                 <ScrollView contentContainerStyle={{ padding: spacing[4], gap: spacing[3] }}>
                   <Text style={{ color: colors.text, fontFamily: fontFamily('ar','heading',fontStatus), fontSize: typeScale.heading1, textAlign:'right', writingDirection:'rtl' }}>معمور — حلقة تجريبية</Text>
                   <Text style={{ color: colors.text, fontFamily: fontFamily('en','subheading',fontStatus), fontSize: typeScale.heading3 }}>Mamoor — synthetic sample</Text>
-                  <Text testID="storage-status" style={{ color: colors.text }}>{phaseLabel}</Text>
+                  <Text testID="storage-status" style={{ color: colors.text }}>{phaseLabel}{phase === 'fail' ? ' ' + failure : ''}</Text>
                   <Text testID="ui-status" style={{ color: colors.text }}>{uiReady ? 'UI CHECKS PASS' : 'UI CHECKS PENDING'}</Text>
                   <Text style={{ color: colors.text }}>Fonts: {fontStatus} | RTL: {String(rtl)} | LTR: {String(ltr)}</Text>
                   <Text style={{ color: colors.text }}>Theme: {theme} | Mode: {preference} | System: {system ?? 'unknown'}</Text>
@@ -174,9 +190,11 @@ jobs:
           workspace="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
           test -n "$workspace"
           derived="$RUNNER_TEMP/mamoor-ios-storage-build"
-          xcodebuild -workspace "$workspace" -scheme Mamoor -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -workspace "$workspace" -scheme Mamoor -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
           app="$(find "$derived/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -print -quit)"
           test -n "$app"
+          codesign --verify --strict "$app"
+          codesign -d --entitlements :- "$app"
           bundle=org.mamoor.feasibility.storage
           /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist" | grep -Fx "$bundle"
           runtime="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(r) if x.get("isAvailable") and x["name"].startswith("iOS")))')"
