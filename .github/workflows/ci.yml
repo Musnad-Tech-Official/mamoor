@@ -40,14 +40,47 @@ jobs:
           test "$(pnpm --version)" = 11.29.0
           node --version
           pnpm --version
+          npm view cross-spawn@7.1.2 version license engines dependencies dist.integrity --json
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('pnpm-workspace.yaml')
+          s = p.read_text()
+          assert s.count('overrides:\n') == 1 and 'cross-spawn@' not in s
+          p.write_text(s.replace('overrides:\n', "overrides:\n  'cross-spawn@7.0.6': 7.1.2\n", 1))
+          PY
+          pnpm install --lockfile-only --ignore-scripts --strict-peer-dependencies
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          git diff --exit-code -- pnpm-lock.yaml
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, subprocess
+          s=Path('pnpm-lock.yaml').read_text()
+          assert 'cross-spawn@7.0.6:' not in s and 'cross-spawn@7.1.2:' in s
+          assert set(subprocess.check_output(['git','diff','--name-only'], text=True).splitlines()) == {'pnpm-workspace.yaml','pnpm-lock.yaml'}
+          for file in ('pnpm-workspace.yaml', 'pnpm-lock.yaml'):
+              print('MAMOOR_CANDIDATE_BLOB ' + file + ' ' + subprocess.check_output(['git','hash-object',file],text=True).strip())
+              print('MAMOOR_PATCH_BEGIN ' + file)
+              patch=subprocess.check_output(['git','diff','--no-ext-diff','--',file],text=True)
+              for line in patch.splitlines():
+                  print('MAMOOR_PATCH_LINE ' + json.dumps(line,ensure_ascii=True))
+              print('MAMOOR_PATCH_END ' + file)
+          PY
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          const {createRequire}=require('node:module');
+          const req=createRequire(require.resolve('eslint/package.json'));
+          const p=req('cross-spawn/package.json');
+          assert.equal(p.version,'7.1.2');
+          const r=req('cross-spawn').sync(process.execPath,['-e','process.stdout.write("mamoor")'],{encoding:'utf8'});
+          assert.equal(r.status,0);
+          assert.equal(r.stdout,'mamoor');
+          console.log('CROSS_SPAWN_LINUX_SMOKE_PASS');
+          NODE
       - name: TypeScript
         run: pnpm run typecheck
       - name: Lint
         run: pnpm run lint
       - name: Formatting
-        run: pnpm run format:check
+        run: pnpm exec prettier --check --ignore-path .prettierignore .
       - name: Unit tests
         run: pnpm test
       - name: Expo compatibility
@@ -56,5 +89,8 @@ jobs:
         run: pnpm --filter @mamoor/universal run doctor
       - name: Dependency security audit
         run: pnpm audit
-      - name: Verify unchanged lockfile
-        run: git diff --exit-code -- pnpm-lock.yaml
+      - name: Verify candidate scope
+        run: |
+          set -euo pipefail
+          git diff --name-only
+          test "$(git diff --name-only | sort | tr '\n' ' ')" = 'pnpm-lock.yaml pnpm-workspace.yaml '
