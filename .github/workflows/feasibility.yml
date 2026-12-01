@@ -112,8 +112,14 @@ jobs:
                 setPhase('fail');
               });
             }, [setPreference]);
-            const rtl = positions['rtl-first'] > positions['rtl-second'];
-            const ltr = positions['ltr-first'] < positions['ltr-second'];
+            const rtlFirst = positions['rtl-first'];
+            const rtlSecond = positions['rtl-second'];
+            const ltrFirst = positions['ltr-first'];
+            const ltrSecond = positions['ltr-second'];
+            const rtl = typeof rtlFirst === 'number' && typeof rtlSecond === 'number' &&
+              Number.isFinite(rtlFirst) && Number.isFinite(rtlSecond) && rtlFirst > rtlSecond;
+            const ltr = typeof ltrFirst === 'number' && typeof ltrSecond === 'number' &&
+              Number.isFinite(ltrFirst) && Number.isFinite(ltrSecond) && ltrFirst < ltrSecond;
             const expectedTheme = phase === 'write' ? 'light' : phase === 'persist' ? 'dark' : system === 'dark' ? 'dark' : 'light';
             const expectedPreference = phase === 'write' ? 'light' : phase === 'persist' ? 'dark' : 'system';
             const uiReady = fontStatus === 'ready' && rtl && ltr && theme === expectedTheme && preference === expectedPreference;
