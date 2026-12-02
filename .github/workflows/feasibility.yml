@@ -1,4 +1,4 @@
-name: Mamoor synthetic iOS native storage and UI
+name: Mamoor Android alternate standard runner readiness
 
 on:
   push:
@@ -8,236 +8,82 @@ permissions:
   contents: read
 
 concurrency:
-  group: mamoor-feasibility-ios-runtime
-  cancel-in-progress: false
-
-env:
-  CI: 'true'
-  EXPO_NO_DOTENV: '1'
-  EXPO_NO_TELEMETRY: '1'
+  group: mamoor-feasibility-native-readiness-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  ios-runtime:
-    runs-on: macos-26
-    timeout-minutes: 40
+  android-readiness:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: '22.23.5'
-          package-manager-cache: false
-      - name: Verify baseline and resolve compatible disposable dependency
+      - name: Verify and boot a disposable Android emulator
         shell: bash
         run: |
           set -euo pipefail
-          test "$(node --version)" = v22.23.5
-          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
-          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
-          echo "$RUNNER_TEMP/mamoor-tools/node_modules/.bin" >> "$GITHUB_PATH"
-          test "$(pnpm --version)" = 11.29.0
-          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          pnpm audit
-          pnpm run typecheck
-          pnpm test
-          git diff --exit-code -- pnpm-lock.yaml
-          version="$(node -e 'const m=require("./apps/universal/node_modules/expo/bundledNativeModules.json");const v=m["expo-secure-store"];if(typeof v!=="string"||!/^~?[0-9]+\.[0-9]+\.[0-9]+$/.test(v))process.exit(1);console.log(v.replace(/^~/,""))')"
-          pnpm --filter @mamoor/universal add --save-exact --ignore-scripts --strict-peer-dependencies "expo-secure-store@$version"
-          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          pnpm audit
-          node -e 'const p=require("./apps/universal/node_modules/expo-secure-store/package.json");if(p.license!=="MIT")process.exit(1);console.log("MAMOOR_SECURESTORE_CANDIDATE",p.version,p.license)'
-          shasum -a 256 pnpm-lock.yaml
-          pnpm --filter @mamoor/universal exec expo install --check
-      - name: Generate disposable synthetic native screen
-        shell: bash
-        run: |
-          set -euo pipefail
-          test ! -e apps/universal/.env.local
-          test ! -d apps/universal/ios
-          cat > apps/universal/src/app/index.tsx <<'TSX'
-          import { fontFamily, spacing, typeScale } from '@mamoor/ui';
-          import * as SecureStore from 'expo-secure-store';
-          import { useEffect, useRef, useState } from 'react';
-          import { ScrollView, Text, View, useColorScheme } from 'react-native';
-          import { SafeAreaView } from 'react-native-safe-area-context';
-          import { useFontStatus } from '../providers/FontProvider';
-          import { useTheme } from '../providers/ThemeProvider';
-
-          const payloadKey = 'mamoor.probe.payload';
-          const phaseKey = 'mamoor.probe.phase';
-          const sample = 'mamoor-synthetic-only-v1';
-          type Phase = 'loading' | 'write' | 'persist' | 'delete' | 'fail';
-          const ensure = (condition: boolean) => { if (!condition) throw new Error('probe'); };
-
-          export default function NativeProbe() {
-            const { theme, colors, preference, setPreference } = useTheme();
-            const system = useColorScheme();
-            const fontStatus = useFontStatus();
-            const started = useRef(false);
-            const [phase, setPhase] = useState<Phase>('loading');
-            const [failure, setFailure] = useState('');
-            const [positions, setPositions] = useState<Record<string, number>>({});
-            useEffect(() => {
-              if (started.current) return;
-              started.current = true;
-              let step = 'availability';
-              async function run() {
-                ensure(await SecureStore.isAvailableAsync());
-                step = 'phase-read';
-                const prior = await SecureStore.getItemAsync(phaseKey);
-                if (prior === null) {
-                  step = 'initial-absence';
-                  ensure(await SecureStore.getItemAsync(payloadKey) === null);
-                  step = 'payload-write';
-                  await SecureStore.setItemAsync(payloadKey, sample);
-                  step = 'immediate-read';
-                  ensure(await SecureStore.getItemAsync(payloadKey) === sample);
-                  step = 'phase-write';
-                  await SecureStore.setItemAsync(phaseKey, 'written');
-                  setPreference('light');
-                  setPhase('write');
-                } else if (prior === 'written') {
-                  step = 'relaunch-read';
-                  ensure(await SecureStore.getItemAsync(payloadKey) === sample);
-                  step = 'payload-delete';
-                  await SecureStore.deleteItemAsync(payloadKey);
-                  step = 'deleted-absence';
-                  ensure(await SecureStore.getItemAsync(payloadKey) === null);
-                  step = 'phase-update';
-                  await SecureStore.setItemAsync(phaseKey, 'removed');
-                  setPreference('dark');
-                  setPhase('persist');
-                } else if (prior === 'removed') {
-                  step = 'relaunch-absence';
-                  ensure(await SecureStore.getItemAsync(payloadKey) === null);
-                  step = 'phase-delete';
-                  await SecureStore.deleteItemAsync(phaseKey);
-                  step = 'phase-absence';
-                  ensure(await SecureStore.getItemAsync(phaseKey) === null);
-                  setPreference('system');
-                  setPhase('delete');
-                } else {
-                  throw new Error('unexpected phase');
-                }
-              }
-              void run().catch(async (error: unknown) => {
-                const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : 'UNCLASSIFIED';
-                setFailure(step + ' / ' + code);
-                try { await SecureStore.deleteItemAsync(payloadKey); await SecureStore.deleteItemAsync(phaseKey); } catch {}
-                setPhase('fail');
-              });
-            }, [setPreference]);
-            const rtlFirst = positions['rtl-first'];
-            const rtlSecond = positions['rtl-second'];
-            const ltrFirst = positions['ltr-first'];
-            const ltrSecond = positions['ltr-second'];
-            const rtl = typeof rtlFirst === 'number' && typeof rtlSecond === 'number' &&
-              Number.isFinite(rtlFirst) && Number.isFinite(rtlSecond) && rtlFirst > rtlSecond;
-            const ltr = typeof ltrFirst === 'number' && typeof ltrSecond === 'number' &&
-              Number.isFinite(ltrFirst) && Number.isFinite(ltrSecond) && ltrFirst < ltrSecond;
-            const expectedTheme = phase === 'write' ? 'light' : phase === 'persist' ? 'dark' : system === 'dark' ? 'dark' : 'light';
-            const expectedPreference = phase === 'write' ? 'light' : phase === 'persist' ? 'dark' : 'system';
-            const uiReady = phase !== 'fail' && phase !== 'loading' && fontStatus === 'ready' && rtl && ltr && theme === expectedTheme && preference === expectedPreference;
-            const phaseLabel = phase === 'write' ? 'WRITE READ PASS' : phase === 'persist' ? 'RELAUNCH READ DELETE PASS' : phase === 'delete' ? 'RELAUNCH ABSENCE CLEANUP PASS' : phase.toUpperCase();
-            return (
-              <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
-                <ScrollView contentContainerStyle={{ padding: spacing[4], gap: spacing[3] }}>
-                  <Text style={{ color: colors.text, fontFamily: fontFamily('ar','heading',fontStatus), fontSize: typeScale.heading1, textAlign:'right', writingDirection:'rtl' }}>معمور — حلقة تجريبية</Text>
-                  <Text style={{ color: colors.text, fontFamily: fontFamily('en','subheading',fontStatus), fontSize: typeScale.heading3 }}>Mamoor — synthetic sample</Text>
-                  <Text testID="storage-status" style={{ color: colors.text }}>{phaseLabel}{phase === 'fail' ? ' ' + failure : ''}</Text>
-                  <Text testID="ui-status" style={{ color: colors.text }}>{uiReady ? 'UI CHECKS PASS' : 'UI CHECKS PENDING'}</Text>
-                  <Text style={{ color: colors.text }}>Fonts: {fontStatus} | RTL: {String(rtl)} | LTR: {String(ltr)}</Text>
-                  <Text style={{ color: colors.text }}>Theme: {theme} | Mode: {preference} | System: {system ?? 'unknown'}</Text>
-                  {(['rtl','ltr'] as const).map(direction => (
-                    <View key={direction} style={{ flexDirection:'row', direction, gap:spacing[2], backgroundColor:colors.surface, borderWidth:1, borderColor:colors.border, padding:spacing[2] }}>
-                      {(['first','second'] as const).map(side => (
-                        <View key={side} style={{ flex:1 }} onLayout={event => {
-                          const x = event.nativeEvent.layout.x;
-                          const id = direction + '-' + side;
-                          setPositions(old => old[id] === x ? old : {...old,[id]:x});
-                        }}>
-                          <Text style={{ color:colors.text, fontFamily:fontFamily(side === 'first' ? 'ar' : 'en','body',fontStatus) }}>{side === 'first' ? 'أولاً ١٢٣' : 'Second 2026'}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  ))}
-                </ScrollView>
-              </SafeAreaView>
-            );
-          }
-          TSX
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          p=Path('apps/universal/app.json')
-          d=json.loads(p.read_text())
-          d['expo']['ios']={'bundleIdentifier':'org.mamoor.feasibility.storage'}
-          d['expo']['plugins'].append('expo-secure-store')
-          p.write_text(json.dumps(d, indent=2)+'\n')
-          PY
-          pnpm --filter @mamoor/universal run typecheck
-          pnpm --filter @mamoor/universal exec expo prebuild --platform ios --no-install
-          test -d apps/universal/ios
-      - name: Build and run three separate simulator launches
-        shell: bash
-        working-directory: apps/universal/ios
-        run: |
-          set -euo pipefail
-          xcodebuild -version
-          pod install
-          shasum -a 256 Podfile.lock
-          workspace="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
-          test -n "$workspace"
-          derived="$RUNNER_TEMP/mamoor-ios-storage-build"
-          xcodebuild -workspace "$workspace" -scheme Mamoor -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
-          app="$(find "$derived/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -print -quit)"
-          test -n "$app"
-          codesign --verify --strict "$app"
-          codesign -d --entitlements :- "$app"
-          bundle=org.mamoor.feasibility.storage
-          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist" | grep -Fx "$bundle"
-          runtime="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(r) if x.get("isAvailable") and x["name"].startswith("iOS")))')"
-          type="$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; r=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in r if x["name"]=="iPhone 17 Pro"))')"
-          device="$(xcrun simctl create MamoorSyntheticProbe "$type" "$runtime")"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk" && test -d "$sdk"
+          java -version
+          id
+          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm || { echo MAMOOR_ANDROID_KVM_UNAVAILABLE; exit 1; }
+          sdkmanager_path="$(find "$sdk/cmdline-tools" -maxdepth 4 -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager_path"
+          avdmanager_path="$(dirname "$sdkmanager_path")/avdmanager"
+          test -x "$avdmanager_path"
+          "$sdkmanager_path" --version
+          "$sdkmanager_path" --sdk_root="$sdk" --install "emulator" "system-images;android-36;google_apis;x86_64" </dev/null
+          export PATH="$sdk/emulator:$sdk/platform-tools:$PATH"
+          # Resolve the official Ubuntu dependency closure without installing system packages.
+          deps="$RUNNER_TEMP/mamoor-emulator-deps"
+          mkdir -p "$deps/download" "$deps/root"
+          apt-get -s --no-install-recommends install libpulse0 libsndfile1 libasyncns0 | tee "$deps/apt-plan.txt"
+          if grep -q '^Remv ' "$deps/apt-plan.txt"; then exit 1; fi
+          mapfile -t packages < <(awk '/^Inst / { for (i=3;i<=NF;i++) if ($i ~ /^\(/) {sub(/^\(/,"",$i); print $2 "=" $i; break} }' "$deps/apt-plan.txt")
+          if [ "${#packages[@]}" -gt 0 ]; then
+            (
+              cd "$deps/download"
+              apt-get download "${packages[@]}"
+              for package in ./*.deb; do dpkg-deb -x "$package" "$deps/root"; done
+            )
+          fi
+          export LD_LIBRARY_PATH="$deps/root/usr/lib/x86_64-linux-gnu:$deps/root/usr/lib/x86_64-linux-gnu/pulseaudio${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$qemu"
+          qtlib="$(find "$sdk/emulator" -name libQt6CoreAndroidEmu.so.6 -print -quit)"
+          test -n "$qtlib" && test -e "$qtlib"
+          LD_LIBRARY_PATH="$sdk/emulator/lib64:$(dirname "$qtlib"):$LD_LIBRARY_PATH" ldd "$qemu" | tee "$RUNNER_TEMP/mamoor-qemu-ldd.txt"
+          if grep -q 'not found' "$RUNNER_TEMP/mamoor-qemu-ldd.txt"; then
+            echo MAMOOR_ANDROID_RUNTIME_UNRESOLVED
+            exit 1
+          fi
+          echo MAMOOR_ANDROID_RUNTIME_LINKAGE_PASS
+          emulator -version
+          emulator -accel-check
+          echo MAMOOR_ANDROID_ACCEL_PASS
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/mamoor-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          name=mamoor-feasibility-api36
+          printf 'no\n' | "$avdmanager_path" create avd -n "$name" -k "system-images;android-36;google_apis;x86_64"
           cleanup() {
-            xcrun simctl terminate "$device" "$bundle" >/dev/null 2>&1 || true
-            xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
-            xcrun simctl delete "$device"
+            adb -s emulator-5554 emu kill >/dev/null 2>&1 || true
+            if [ -n "${emulator_pid:-}" ]; then kill "$emulator_pid" 2>/dev/null || true; wait "$emulator_pid" 2>/dev/null || true; fi
+            "$avdmanager_path" delete avd -n "$name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          xcrun simctl boot "$device"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$app"
-          evidence="$RUNNER_TEMP/mamoor-native-evidence"
-          mkdir -p "$evidence"
-          for phase in write persist delete; do
-            xcrun simctl ui "$device" appearance light
-            xcrun simctl launch "$device" "$bundle"
-            sleep 18
-            xcrun simctl spawn "$device" launchctl list | grep -F "$bundle"
-            xcrun simctl io "$device" screenshot "$evidence/$phase.png"
-            test -s "$evidence/$phase.png"
-            xcrun simctl terminate "$device" "$bundle"
+          emulator -avd "$name" -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          for attempt in $(seq 1 60); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then tail -n 35 "$RUNNER_TEMP/emulator.log"; exit 1; fi
+            if [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = "1" ]; then
+              echo "MAMOOR_ANDROID_BOOT_PASS api=$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')"
+              adb -s emulator-5554 shell getprop ro.build.version.release
+              cleanup
+              trap - EXIT
+              if adb devices | grep -q '^emulator-5554[[:space:]]'; then exit 1; fi
+              if "$avdmanager_path" list avd | grep -Fq "Name: $name"; then exit 1; fi
+              echo MAMOOR_ANDROID_DISPOSABLE_AVD_REMOVED
+              exit 0
+            fi
+            sleep 5
           done
-          shasum -a 256 "$evidence/"*.png
-          cleanup
-          trap - EXIT
-          if xcrun simctl list devices -j | grep -Fq "$device"; then exit 1; fi
-          echo MAMOOR_DISPOSABLE_SIMULATOR_REMOVED
-          echo MAMOOR_THREE_LAUNCH_SCREENSHOTS_CAPTURED
-      - name: Retain synthetic screenshots for visual inspection
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: mamoor-ios-synthetic-runtime
-          path: ${{ runner.temp }}/mamoor-native-evidence/*.png
-          if-no-files-found: warn
-          retention-days: 1
-      - name: Restore disposable source and verify baseline
-        if: always()
-        shell: bash
-        run: |
-          git restore -- pnpm-lock.yaml apps/universal/package.json apps/universal/app.json apps/universal/src/app/index.tsx
-          git diff --exit-code -- pnpm-lock.yaml apps/universal/package.json apps/universal/app.json apps/universal/src/app/index.tsx
-          git status --short
+          tail -n 35 "$RUNNER_TEMP/emulator.log"
+          exit 1
