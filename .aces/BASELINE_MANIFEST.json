@@ -9,8 +9,8 @@
     "id": "ACES",
     "version": "1",
     "reference": "FRAMEWORK_INDEX",
-    "active_version": "2",
-    "migration": "MIG-001"
+    "active_version": "3",
+    "migration": "MIG-002"
   },
   "baseline": {
     "id": "BASELINE-001",

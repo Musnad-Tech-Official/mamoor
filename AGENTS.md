@@ -1,6 +1,6 @@
 # Mamoor — agent instructions
 
-These repository instructions implement the approved ACES V2 workflow, effective only when the canonical FRAMEWORK_STATE and project migration status confirm activation within the scope of this project. They do not grant execution authority or supersede higher-priority security or platform rules.
+These repository instructions implement the ACES V3 workflow under MIG-002, effective only when the canonical FRAMEWORK_STATE is ACTIVE and the project migration is verified and accepted. Until then, do not execute under mixed or draft rules. They do not grant execution authority or supersede higher-priority security or platform rules.
 
 ## Authority and sources
 
@@ -15,16 +15,18 @@ These repository instructions implement the approved ACES V2 workflow, effective
 2. Verify repository identity, account, permissions, branch, commit, working state, and other contributors' changes. Verify the approved documents were saved and read back; verify G3, applicable environment readiness and actor capabilities or verified fallback. Explicit artifact approval and scoped execution authorization may be granted together; when both are granted and readiness passes, execute without redundant consent. Foundation tasks use applicable G3; feature work requires verified mandatory environment capabilities. A draft, manifest, or prior approval is not authorization for a new task.
 3. Use a scoped branch or approved isolated workspace. Stop affected work on material baseline drift, unresolved access failure, conflict, or missing capability; preserve existing work. Check batch dependency order and isolation; only independent ready authorized tasks may continue.
 
+The project is already registered in ACES. Preserve approved baselines and historical evidence within their original scope. Do not restart discovery or adopt an external project merely because the framework changed. A suspended task or batch requires a fresh version-bound change preview, readiness and scoped authorization before resumption; preserve its branch until separately authorized.
+
 ## During implementation
 
 - Change only authorized paths and services. Keep the approved architecture, requirements, and UI/UX constraints intact. Escalate material changes through change control.
 - Use least privilege, tenant isolation, synthetic data, and zero-cost-first development. Do not collect real student data, publish credentials, enable paid services, or provision unapproved resources.
 - Do not weaken tests, protection rules, or authorization checks. Do not force-push, overwrite unrelated work, or write directly to main. Never grant untrusted pull requests access to secrets. Pin compatible dependencies and lockfiles when the relevant task authorizes them.
-- Diagnose ordinary technical blockers with evidence; try proportionate safe authorized remedies and verified alternatives, retest and escalate only if unresolved or human authority is necessary. Provide precise owner steps when required. Do not bypass permissions, scope, budgets, security or tests.
+- Diagnose ordinary technical blockers with evidence; try proportionate safe authorized remedies and verified alternatives, retest and escalate only if unresolved or human authority is necessary. When a human-only action is required or reasonable safe authorized remedies are exhausted, follow HUMAN_INTERVENTION (TPL-45): state the blocker, evidence, cause confidence, prior attempts, prerequisites, precise ordered platform steps, expected outcomes, risks, recovery, non-sensitive confirmation, verification and exact resume point. Do not request secrets, repeat unchanged failed steps, or infer renewed authority from a user action. Do not bypass permissions, scope, budgets, security or tests.
 - Keep commits traceable to task IDs. Share only the minimum approved public-safe reference data; do not replicate private engineering documents.
 
 ## Delivery and review
 
-- Read back actual changed files and diff, verify acceptance criteria, run applicable checks and tests in the authorized environment, and report exact outcomes, failures, causes (confirmed or suspected), attempted remedies, actual fixes, retests, residual uncertainty and limitations. Include actual files/services affected, decisions, per-task and integrated batch evidence, and applicable persistent-context compliance. Record NOT_RUN where a required check has not run; never claim an unavailable test passed.
+- Read back actual changed files and diff, verify acceptance criteria, run applicable checks and tests in the authorized environment, and report exact outcomes, failures, causes (confirmed or suspected), attempted remedies, actual fixes, retests, residual uncertainty and limitations. Include actual files/services affected, decisions, per-task and integrated batch evidence, applicable persistent-context compliance, and any human intervention evidence, distinguishing owner-reported outcomes from directly verified results. Record NOT_RUN where a required check has not run; never claim an unavailable test passed.
 - Perform self-review and required independent review. Provide commit and pull request evidence, residual risks, scope audit, and recovery information. G4 is distinct from merge authorization; do not merge automatically. G5 and explicit deployment authorization are distinct; G6 verifies production.
 - Stop at the authorized delivery boundary. Report in the project conversation and reconcile authoritative records after owner acceptance. Do not automatically execute the next task.
