@@ -1,6 +1,6 @@
 // Cloudflare-specific adapter; intentionally not deployed.
 import { DurableObject } from "cloudflare:workers";
-import { createSessionPolicy, response, equal, cookie } from "./session-core.mjs";
+import { createSessionPolicy, createSerialQueue, response, equal, cookie } from "./session-core.mjs";
 const ORIGIN = "https://mamoor-feasibility.musnadtech-hq.workers.dev";
 const SUPABASE = "https://nachwujhjnueykcvzeiu.supabase.co";
 const EMAIL = "mamoor-feasibility-a@example.com";
@@ -18,14 +18,15 @@ async function auth(env, path, method="GET", token, body) {
 }
 
 export class MamoorFixtureSession extends DurableObject {
-  policy() {
+  queue = createSerialQueue(8);
+  policy(alarm = false) {
     return createSessionPolicy({origin:ORIGIN,email:EMAIL,
       admit:req=>admit(req,this.env), auth:(...args)=>auth(this.env,...args),
       store:this.ctx.storage, clock:()=>Date.now(), random,
-      serialize:fn=>this.ctx.blockConcurrencyWhile(fn)});
+      serialize:fn=>this.queue.run(fn,alarm)});
   }
   fetch(req) {return this.policy().handle(req);}
-  alarm() {return this.policy().alarm();}
+  alarm() {return this.policy(true).alarm();}
 }
 export default {
   async fetch(req,env) {
