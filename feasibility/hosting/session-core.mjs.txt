@@ -121,3 +121,19 @@ export function createSessionPolicy({origin,email,admit,auth,store,clock,random,
   }
   return {handle,alarm};
 }
+
+// Serialize the single fixture's asynchronous operations without blocking
+// the entire host event loop. The durable session state remains authoritative.
+export function createSerialQueue(maxPending=8) {
+  if(!Number.isInteger(maxPending)||maxPending<1) throw Error("invalid queue capacity");
+  let tail=Promise.resolve(),pending=0;
+  return {
+    run(fn,alarm=false) {
+      if(pending>=maxPending&&!alarm) return Promise.reject(Error("fixture busy"));
+      pending++;
+      const result=tail.then(fn).finally(()=>{pending--;});
+      tail=result.catch(()=>{});
+      return result;
+    }
+  };
+}
