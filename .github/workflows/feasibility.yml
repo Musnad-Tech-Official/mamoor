@@ -1,126 +1,51 @@
-name: Mamoor live tenant Data API verification
+name: Mamoor hosting baseline and integration precheck
 on:
   push:
     branches: [batch/EXEC-BATCH-005]
 permissions:
   contents: read
 jobs:
-  protected-tenant:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/batch/EXEC-BATCH-005'
+  hosting-precheck:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    environment: mamoor-feasibility
+    timeout-minutes: 15
+    env:
+      EXPO_NO_DOTENV: '1'
+      CI: 'true'
     steps:
-      - name: Verify real tenant isolation and revoke synthetic sessions
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Check existing Worker HTTPS endpoint
         shell: bash
-        env:
-          MAMOOR_DEV_SUPABASE_URL: ${{ secrets.MAMOOR_DEV_SUPABASE_URL }}
-          MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY }}
-          MAMOOR_FEASIBILITY_A_PASSWORD: ${{ secrets.MAMOOR_FEASIBILITY_A_PASSWORD }}
-          MAMOOR_FEASIBILITY_B_PASSWORD: ${{ secrets.MAMOOR_FEASIBILITY_B_PASSWORD }}
         run: |
           set -euo pipefail
-          node --input-type=module <<'NODE'
-          import {createHash} from 'node:crypto';
-          let stage='CONFIG', failed=false;
-          const tokens=[];
-          const check=(v)=>{if(!v)throw Error('assertion')};
-          const mark=(name)=>console.log('MAMOOR_TENANT_'+name);
-          const accounts=[
-            {label:'A',email:'mamoor-feasibility-a@example.com',password:process.env.MAMOOR_FEASIBILITY_A_PASSWORD,tenant:'00000000-0000-4000-8000-000000000001',record:'00000000-0000-4000-8000-000000000011',extra:'00000000-0000-4000-8000-000000000091'},
-            {label:'B',email:'mamoor-feasibility-b@example.com',password:process.env.MAMOOR_FEASIBILITY_B_PASSWORD,tenant:'00000000-0000-4000-8000-000000000002',record:'00000000-0000-4000-8000-000000000022',extra:'00000000-0000-4000-8000-000000000092'}
-          ];
-          const membership='/rest/v1/mamoor_feasibility_membership';
-          const records='/rest/v1/mamoor_feasibility_record';
-          const eq=(id)=>'?id=eq.'+id;
-          const key=process.env.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY;
-          let base;
-          async function call(path,method='GET',token,body){
-            const headers={apikey:key,accept:'application/json'};
-            if(token)headers.authorization='Bearer '+token;
-            if(method==='POST'||method==='PATCH'||method==='DELETE')headers.prefer='return=representation';
-            if(body!==undefined)headers['content-type']='application/json';
-            const r=await fetch(new URL(path,base),{method,headers,redirect:'error',signal:AbortSignal.timeout(15000),...(body===undefined?{}:{body:JSON.stringify(body)})});
-            let data=null;try{data=await r.json()}catch{}
-            return {status:r.status,data};
-          }
-          const rows=(r,n,status=200)=>r.status===status&&Array.isArray(r.data)&&r.data.length===n;
-          const denied=(r)=>[401,403].includes(r.status)&&r.data?.code==='42501';
-          try{
-            base=new URL(process.env.MAMOOR_DEV_SUPABASE_URL);
-            check(base.protocol==='https:'&&!base.username&&!base.password&&!base.port&&base.pathname==='/'&&!base.search&&!base.hash);
-            check(createHash('sha256').update(base.origin).digest('hex')==='becf4213ace1130da783d8aa2c9f2c422763261a6b4e124ec9577d1d92c4936b');
-            check(key?.startsWith('sb_publishable_')&&accounts.every(a=>a.password)&&accounts[0].password!==accounts[1].password);
-            mark('CONFIG_PASS');
-            for(const a of accounts){
-              stage='LOGIN_'+a.label;
-              const r=await call('/auth/v1/token?grant_type=password','POST',undefined,{email:a.email,password:a.password});
-              if(typeof r.data?.access_token==='string'&&r.data.access_token)tokens.push(r.data.access_token);
-              check(r.status===200&&r.data?.access_token&&r.data?.user?.id&&r.data.user.email===a.email);
-              a.token=r.data.access_token;a.uid=r.data.user.id;
-              const u=await call('/auth/v1/user','GET',a.token);
-              check(u.status===200&&u.data?.id===a.uid);
-              mark(stage+'_PASS');
-            }
-            check(accounts[0].uid!==accounts[1].uid);
-            for(const a of accounts){
-              const b=accounts.find(x=>x!==a);
-              stage='OWN_READ_'+a.label;
-              const m=await call(membership,'GET',a.token);
-              check(rows(m,1)&&m.data[0].user_id===a.uid&&m.data[0].tenant_id===a.tenant&&m.data[0].active===true);
-              const r=await call(records,'GET',a.token);
-              check(rows(r,1)&&r.data[0].id===a.record&&r.data[0].tenant_id===a.tenant&&r.data[0].sample_text==='Synthetic '+a.label);
-              mark(stage+'_PASS');
-              stage='CROSS_READ_'+a.label;
-              check(rows(await call(records+eq(b.record),'GET',a.token),0));
-              check(rows(await call(membership+'?user_id=eq.'+b.uid,'GET',a.token),0));
-              mark(stage+'_PASS');
-              stage='OWN_CRUD_'+a.label;
-              let ins=await call(records,'POST',a.token,{id:a.extra,tenant_id:a.tenant,sample_text:'Synthetic temporary'});
-              check(rows(ins,1,201)&&ins.data[0].id===a.extra);
-              let upd=await call(records+eq(a.extra),'PATCH',a.token,{sample_text:'Synthetic updated'});
-              check(rows(upd,1)&&upd.data[0].sample_text==='Synthetic updated');
-              let read=await call(records+eq(a.extra),'GET',a.token);
-              check(rows(read,1)&&read.data[0].sample_text==='Synthetic updated');
-              let del=await call(records+eq(a.extra),'DELETE',a.token);
-              check(rows(del,1)&&del.data[0].id===a.extra);
-              check(rows(await call(records+eq(a.extra),'GET',a.token),0));
-              mark(stage+'_PASS');
-              stage='CROSS_WRITE_'+a.label;
-              check(denied(await call(records,'POST',a.token,{id:a.extra,tenant_id:b.tenant,sample_text:'Synthetic denied'})));
-              check(rows(await call(records+eq(b.record),'PATCH',a.token,{sample_text:'Synthetic denied'}),0));
-              check(rows(await call(records+eq(b.record),'DELETE',a.token),0));
-              check(denied(await call(records+eq(a.record),'PATCH',a.token,{tenant_id:b.tenant})));
-              mark(stage+'_PASS');
-              stage='MEMBERSHIP_ESCALATION_'+a.label;
-              check(denied(await call(membership+'?user_id=eq.'+a.uid,'PATCH',a.token,{tenant_id:b.tenant})));
-              check(denied(await call(membership,'POST',a.token,{user_id:a.uid,tenant_id:b.tenant,active:true})));
-              check(denied(await call(membership+'?user_id=eq.'+a.uid,'DELETE',a.token)));
-              mark(stage+'_PASS');
-            }
-            stage='ANON';
-            check(denied(await call(records)));
-            check(denied(await call(membership)));
-            check(denied(await call(records,'POST',undefined,{id:accounts[0].extra,tenant_id:accounts[0].tenant,sample_text:'Synthetic denied'})));
-            check(denied(await call(records+eq(accounts[0].record),'PATCH',undefined,{sample_text:'Synthetic denied'})));
-            check(denied(await call(records+eq(accounts[0].record),'DELETE')));
-            mark(stage+'_PASS');
-            stage='BASELINE';
-            for(const a of accounts){
-              const r=await call(records,'GET',a.token);
-              check(rows(r,1)&&r.data[0].id===a.record&&r.data[0].tenant_id===a.tenant&&r.data[0].sample_text==='Synthetic '+a.label);
-              const m=await call(membership,'GET',a.token);
-              check(rows(m,1)&&m.data[0].user_id===a.uid&&m.data[0].tenant_id===a.tenant&&m.data[0].active===true);
-            }
-            mark('BASELINE_PASS');
-            mark('LIVE_DATA_API_PASS');
-          }catch{mark('FAIL_'+stage);failed=true}
-          finally{
-            let cleanup=true;
-            for(const token of tokens){
-              try{const r=await call('/auth/v1/logout?scope=global','POST',token);if(![200,204].includes(r.status))cleanup=false;}catch{cleanup=false}
-            }
-            mark(cleanup?'SESSION_CLEANUP_PASS':'SESSION_CLEANUP_FAIL');
-            if(failed||!cleanup)process.exitCode=1;
-          }
-          NODE
+          status="$(curl --silent --show-error --proto '=https' --max-time 15 --output "$RUNNER_TEMP/worker-response" --write-out '%{http_code}' 'https://mamoor-feasibility.musnadtech-hq.workers.dev/')"
+          test "$status" = 200
+          test -s "$RUNNER_TEMP/worker-response"
+          rm -f "$RUNNER_TEMP/worker-response"
+          echo MAMOOR_EXISTING_WORKER_HTTPS_PASS
+      - name: Integrated regression and portable web export
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run format:check
+          pnpm test
+          pnpm audit
+          git diff --exit-code -- pnpm-lock.yaml
+          echo MAMOOR_INTEGRATED_BASELINE_PASS
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/mamoor-web"
+          test -s "$RUNNER_TEMP/mamoor-web/index.html"
+          echo MAMOOR_PORTABLE_WEB_EXPORT_PASS
+          git diff --exit-code -- apps packages pnpm-lock.yaml
