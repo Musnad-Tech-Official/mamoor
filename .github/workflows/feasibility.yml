@@ -1,37 +1,17 @@
-name: Mamoor live BFF browser verification
+name: Mamoor live tenant Data API verification
 on:
   push:
     branches: [batch/EXEC-BATCH-005]
 permissions:
   contents: read
 jobs:
-  protected-bff:
+  protected-tenant:
     if: github.event_name == 'push' && github.ref == 'refs/heads/batch/EXEC-BATCH-005'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 8
     environment: mamoor-feasibility
     steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: '22.23.5'
-          package-manager-cache: false
-      - name: Install and audit pinned browser tooling
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(node --version)" = v22.23.5
-          d="$RUNNER_TEMP/mamoor-bff"
-          mkdir -p "$d"
-          printf '%s\n' '{"name":"mamoor-bff-feasibility","version":"1.0.0","private":true,"dependencies":{"playwright":"1.65.1"}}' > "$d/package.json"
-          npm --prefix "$d" install --package-lock-only --ignore-scripts
-          sha256sum "$d/package-lock.json" > "$d/lock.sha"
-          npm --prefix "$d" ci --ignore-scripts
-          npm --prefix "$d" audit --audit-level=low
-          sha256sum -c "$d/lock.sha"
-          "$d/node_modules/.bin/playwright" install chromium
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$d/tls.key" -out "$d/tls.crt" 2>/dev/null
-          chmod 600 "$d/tls.key"
-      - name: Verify actual Auth-backed browser BFF and revoke sessions
+      - name: Verify real tenant isolation and revoke synthetic sessions
         shell: bash
         env:
           MAMOOR_DEV_SUPABASE_URL: ${{ secrets.MAMOOR_DEV_SUPABASE_URL }}
@@ -40,168 +20,107 @@ jobs:
           MAMOOR_FEASIBILITY_B_PASSWORD: ${{ secrets.MAMOOR_FEASIBILITY_B_PASSWORD }}
         run: |
           set -euo pipefail
-          d="$RUNNER_TEMP/mamoor-bff"
-          cd "$d"
-          cat > server.mjs <<'NODE'
-          import {createServer} from 'node:https';
-          import {readFileSync} from 'node:fs';
-          import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
-          const check=(v)=>{if(!v)throw Error('check')};
-          const base=new URL(process.env.MAMOOR_DEV_SUPABASE_URL);
+          node --input-type=module <<'NODE'
+          import {createHash} from 'node:crypto';
+          let stage='CONFIG', failed=false;
+          const tokens=[];
+          const check=(v)=>{if(!v)throw Error('assertion')};
+          const mark=(name)=>console.log('MAMOOR_TENANT_'+name);
+          const accounts=[
+            {label:'A',email:'mamoor-feasibility-a@example.com',password:process.env.MAMOOR_FEASIBILITY_A_PASSWORD,tenant:'00000000-0000-4000-8000-000000000001',record:'00000000-0000-4000-8000-000000000011',extra:'00000000-0000-4000-8000-000000000091'},
+            {label:'B',email:'mamoor-feasibility-b@example.com',password:process.env.MAMOOR_FEASIBILITY_B_PASSWORD,tenant:'00000000-0000-4000-8000-000000000002',record:'00000000-0000-4000-8000-000000000022',extra:'00000000-0000-4000-8000-000000000092'}
+          ];
+          const membership='/rest/v1/mamoor_feasibility_membership';
+          const records='/rest/v1/mamoor_feasibility_record';
+          const eq=(id)=>'?id=eq.'+id;
           const key=process.env.MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY;
-          const password=process.env.MAMOOR_FEASIBILITY_A_PASSWORD;
-          check(base.protocol==='https:'&&!base.username&&!base.password&&!base.port&&base.pathname==='/'&&!base.search&&!base.hash);
-          check(createHash('sha256').update(base.origin).digest('hex')==='becf4213ace1130da783d8aa2c9f2c422763261a6b4e124ec9577d1d92c4936b');
-          check(key?.startsWith('sb_publishable_')&&password&&process.env.MAMOOR_FEASIBILITY_B_PASSWORD&&password!==process.env.MAMOOR_FEASIBILITY_B_PASSWORD);
-          const email='mamoor-feasibility-a@example.com';
-          const origin='https://127.0.0.1:8766';
-          const name='__Host-mamoor_session';
-          const sessions=new Map(), live=new Set();
-          const tls={key:readFileSync('tls.key'),cert:readFileSync('tls.crt')};
-          const random=()=>randomBytes(32).toString('hex');
-          const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-          async function auth(path,method='GET',token,body){
+          let base;
+          async function call(path,method='GET',token,body){
             const headers={apikey:key,accept:'application/json'};
             if(token)headers.authorization='Bearer '+token;
-            if(body)headers['content-type']='application/json';
-            const res=await fetch(new URL('/auth/v1/'+path,base),{method,headers,redirect:'error',signal:AbortSignal.timeout(15000),...(body?{body:JSON.stringify(body)}:{})});
-            let data=null;try{data=await res.json()}catch{}
-            return {status:res.status,data};
+            if(method==='POST'||method==='PATCH'||method==='DELETE')headers.prefer='return=representation';
+            if(body!==undefined)headers['content-type']='application/json';
+            const r=await fetch(new URL(path,base),{method,headers,redirect:'error',signal:AbortSignal.timeout(15000),...(body===undefined?{}:{body:JSON.stringify(body)})});
+            let data=null;try{data=await r.json()}catch{}
+            return {status:r.status,data};
           }
-          async function revoke(token){
-            const r=await auth('logout?scope=global','POST',token);
-            check([200,204].includes(r.status));live.delete(token);
-          }
-          function send(res,status,data={},headers={}){
-            res.writeHead(status,{'content-type':'application/json','cache-control':'no-store',...headers});
-            res.end(JSON.stringify(data));
-          }
-          function getSession(req){
-            const values=(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(name+'='));
-            if(values.length!==1)return null;
-            const id=values[0].slice(name.length+1);
-            if(!/^[a-f0-9]{64}$/.test(id))return null;
-            const s=sessions.get(id);
-            return s&&s.expires>Date.now()?{id,...s}:null;
-          }
-          const server=createServer(tls,async(req,res)=>{
-            try{
-              if(req.url==='/'&&req.method==='GET'){
-                res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
-                res.end('<!doctype html><title>Mamoor synthetic BFF</title><p>Test fixture</p>');return;
-              }
-              if(req.url==='/login'&&req.method==='POST'){
-                if(req.headers.origin!==origin||sessions.size!==0)return send(res,403);
-                const r=await auth('token?grant_type=password','POST',undefined,{email,password});
-                const token=r.data?.access_token;
-                if(typeof token==='string'&&token)live.add(token);
-                check(r.status===200&&token&&r.data?.user?.email===email&&r.data?.user?.id);
-                const id=random(),csrf=random();
-                sessions.set(id,{token,uid:r.data.user.id,csrf,expires:Date.now()+300000});
-                return send(res,200,{csrf},{'set-cookie':name+'='+id+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=300'});
-              }
-              if(!['/protected','/change','/logout'].includes(req.url))return send(res,404);
-              if((req.url==='/protected'&&req.method!=='GET')||(req.url!=='/protected'&&req.method!=='POST'))return send(res,405);
-              const s=getSession(req);
-              if(!s)return send(res,401);
-              const current=await auth('user','GET',s.token);
-              if(current.status!==200||current.data?.id!==s.uid||current.data?.email!==email)return send(res,401);
-              if(req.url==='/protected')return send(res,200,{ok:true});
-              if(req.headers.origin!==origin||!equal(req.headers['x-csrf-token'],s.csrf))return send(res,403);
-              if(req.url==='/logout'){
-                await revoke(s.token);sessions.delete(s.id);
-                return send(res,200,{ok:true},{'set-cookie':name+'=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0'});
-              }
-              return send(res,200,{ok:true});
-            }catch{return send(res,500)}
-          });
-          const other=createServer(tls,(_req,res)=>{
-            res.writeHead(200,{'content-type':'text/html'});
-            res.end('<!doctype html><form action="'+origin+'/change" method="post"><button>Submit</button></form>');
-          });
-          async function stop(){
-            try{for(const token of live)await revoke(token);check(live.size===0);console.log('MAMOOR_BFF_SESSION_CLEANUP_PASS');}
-            catch{console.error('MAMOOR_BFF_SESSION_CLEANUP_FAIL');process.exitCode=1;}
-            await Promise.all([new Promise(r=>server.close(r)),new Promise(r=>other.close(r))]);
-          }
-          process.once('SIGTERM',()=>{void stop()});
-          await new Promise(r=>server.listen(8766,'127.0.0.1',r));
-          await new Promise(r=>other.listen(8767,'localhost',r));
-          console.log('MAMOOR_BFF_SERVER_READY');
-          NODE
-          cat > browser.mjs <<'NODE'
-          import {chromium} from 'playwright';
-          const check=(v)=>{if(!v)throw Error('assertion')};
-          const origin='https://127.0.0.1:8766';
-          const name='__Host-mamoor_session';
-          let b;
+          const rows=(r,n,status=200)=>r.status===status&&Array.isArray(r.data)&&r.data.length===n;
+          const denied=(r)=>[401,403].includes(r.status)&&r.data?.code==='42501';
           try{
-            b=await chromium.launch();
-            const ctx=await b.newContext({ignoreHTTPSErrors:true});
-            const p=await ctx.newPage();
-            await p.goto(origin);
-            const call=(path,method='GET',csrf)=>p.evaluate(async({path,method,csrf})=>{
-              const r=await fetch(path,{method,headers:csrf?{'x-csrf-token':csrf}:{}});
-              return {status:r.status,data:await r.json()};
-            },{path,method,csrf});
-            check((await call('/protected')).status===401);
-            await ctx.addCookies([{name,value:'invalid',url:origin,secure:true,httpOnly:true,sameSite:'Strict'}]);
-            check((await call('/protected')).status===401);
-            await ctx.clearCookies();
-            const login=await call('/login','POST');
-            check(login.status===200&&Object.keys(login.data).join(',')==='csrf'&&/^[a-f0-9]{64}$/.test(login.data.csrf));
-            const csrf=login.data.csrf;
-            const cookies=await ctx.cookies(origin);
-            const cookie=cookies.find(c=>c.name===name);
-            check(cookies.length===1&&cookie&&cookie.httpOnly&&cookie.secure&&cookie.sameSite==='Strict'&&cookie.path==='/'&&cookie.domain==='127.0.0.1'&&/^[a-f0-9]{64}$/.test(cookie.value));
-            check(await p.evaluate(()=>document.cookie===''&&localStorage.length===0&&sessionStorage.length===0));
-            console.log('MAMOOR_BFF_BROWSER_COOKIE_PASS');
-            check((await call('/protected')).status===200);
-            check((await call('/change','POST')).status===403);
-            check((await call('/change','POST','wrong')).status===403);
-            check((await call('/change','POST',csrf)).status===200);
-            const direct=await ctx.request.post(origin+'/change',{headers:{'x-csrf-token':csrf}});
-            check(direct.status()===403);
-            const hostile=await ctx.request.post(origin+'/change',{headers:{origin:'https://localhost:8767','x-csrf-token':csrf}});
-            check(hostile.status()===403);
-            const cross=await ctx.newPage();
-            await cross.goto('https://localhost:8767');
-            const pending=cross.waitForResponse(r=>r.url()===origin+'/change');
-            await cross.locator('button').click();
-            check([401,403].includes((await pending).status()));
-            await cross.close();
-            check((await call('/logout','POST')).status===403);
-            check((await call('/logout','POST',csrf)).status===200);
-            check((await ctx.cookies(origin)).length===0);
-            await ctx.addCookies([cookie]);
-            check((await call('/protected')).status===401);
-            await ctx.clearCookies();
-            console.log('MAMOOR_BFF_BROWSER_NEGATIVE_PASS');
-            console.log('MAMOOR_BFF_LIVE_BROWSER_PASS');
-          }catch{console.error('MAMOOR_BFF_BROWSER_FAIL');process.exitCode=1;}
-          finally{if(b)await b.close()}
-          NODE
-          node server.mjs > server.log 2>&1 &
-          pid=$!
-          cleanup() {
-            status=$?
-            trap - EXIT
-            kill -TERM "$pid" 2>/dev/null || true
-            if ! wait "$pid"; then status=1; fi
-            if grep -qx MAMOOR_BFF_SESSION_CLEANUP_PASS server.log; then
-              echo MAMOOR_BFF_SESSION_CLEANUP_PASS
-            else
-              echo MAMOOR_BFF_SESSION_CLEANUP_FAIL
-              status=1
-            fi
-            rm -f tls.key tls.crt server.mjs browser.mjs server.log
-            exit "$status"
+            base=new URL(process.env.MAMOOR_DEV_SUPABASE_URL);
+            check(base.protocol==='https:'&&!base.username&&!base.password&&!base.port&&base.pathname==='/'&&!base.search&&!base.hash);
+            check(createHash('sha256').update(base.origin).digest('hex')==='becf4213ace1130da783d8aa2c9f2c422763261a6b4e124ec9577d1d92c4936b');
+            check(key?.startsWith('sb_publishable_')&&accounts.every(a=>a.password)&&accounts[0].password!==accounts[1].password);
+            mark('CONFIG_PASS');
+            for(const a of accounts){
+              stage='LOGIN_'+a.label;
+              const r=await call('/auth/v1/token?grant_type=password','POST',undefined,{email:a.email,password:a.password});
+              if(typeof r.data?.access_token==='string'&&r.data.access_token)tokens.push(r.data.access_token);
+              check(r.status===200&&r.data?.access_token&&r.data?.user?.id&&r.data.user.email===a.email);
+              a.token=r.data.access_token;a.uid=r.data.user.id;
+              const u=await call('/auth/v1/user','GET',a.token);
+              check(u.status===200&&u.data?.id===a.uid);
+              mark(stage+'_PASS');
+            }
+            check(accounts[0].uid!==accounts[1].uid);
+            for(const a of accounts){
+              const b=accounts.find(x=>x!==a);
+              stage='OWN_READ_'+a.label;
+              const m=await call(membership,'GET',a.token);
+              check(rows(m,1)&&m.data[0].user_id===a.uid&&m.data[0].tenant_id===a.tenant&&m.data[0].active===true);
+              const r=await call(records,'GET',a.token);
+              check(rows(r,1)&&r.data[0].id===a.record&&r.data[0].tenant_id===a.tenant&&r.data[0].sample_text==='Synthetic '+a.label);
+              mark(stage+'_PASS');
+              stage='CROSS_READ_'+a.label;
+              check(rows(await call(records+eq(b.record),'GET',a.token),0));
+              check(rows(await call(membership+'?user_id=eq.'+b.uid,'GET',a.token),0));
+              mark(stage+'_PASS');
+              stage='OWN_CRUD_'+a.label;
+              let ins=await call(records,'POST',a.token,{id:a.extra,tenant_id:a.tenant,sample_text:'Synthetic temporary'});
+              check(rows(ins,1,201)&&ins.data[0].id===a.extra);
+              let upd=await call(records+eq(a.extra),'PATCH',a.token,{sample_text:'Synthetic updated'});
+              check(rows(upd,1)&&upd.data[0].sample_text==='Synthetic updated');
+              let read=await call(records+eq(a.extra),'GET',a.token);
+              check(rows(read,1)&&read.data[0].sample_text==='Synthetic updated');
+              let del=await call(records+eq(a.extra),'DELETE',a.token);
+              check(rows(del,1)&&del.data[0].id===a.extra);
+              check(rows(await call(records+eq(a.extra),'GET',a.token),0));
+              mark(stage+'_PASS');
+              stage='CROSS_WRITE_'+a.label;
+              check(denied(await call(records,'POST',a.token,{id:a.extra,tenant_id:b.tenant,sample_text:'Synthetic denied'})));
+              check(rows(await call(records+eq(b.record),'PATCH',a.token,{sample_text:'Synthetic denied'}),0));
+              check(rows(await call(records+eq(b.record),'DELETE',a.token),0));
+              check(denied(await call(records+eq(a.record),'PATCH',a.token,{tenant_id:b.tenant})));
+              mark(stage+'_PASS');
+              stage='MEMBERSHIP_ESCALATION_'+a.label;
+              check(denied(await call(membership+'?user_id=eq.'+a.uid,'PATCH',a.token,{tenant_id:b.tenant})));
+              check(denied(await call(membership,'POST',a.token,{user_id:a.uid,tenant_id:b.tenant,active:true})));
+              check(denied(await call(membership+'?user_id=eq.'+a.uid,'DELETE',a.token)));
+              mark(stage+'_PASS');
+            }
+            stage='ANON';
+            check(denied(await call(records)));
+            check(denied(await call(membership)));
+            check(denied(await call(records,'POST',undefined,{id:accounts[0].extra,tenant_id:accounts[0].tenant,sample_text:'Synthetic denied'})));
+            check(denied(await call(records+eq(accounts[0].record),'PATCH',undefined,{sample_text:'Synthetic denied'})));
+            check(denied(await call(records+eq(accounts[0].record),'DELETE')));
+            mark(stage+'_PASS');
+            stage='BASELINE';
+            for(const a of accounts){
+              const r=await call(records,'GET',a.token);
+              check(rows(r,1)&&r.data[0].id===a.record&&r.data[0].tenant_id===a.tenant&&r.data[0].sample_text==='Synthetic '+a.label);
+              const m=await call(membership,'GET',a.token);
+              check(rows(m,1)&&m.data[0].user_id===a.uid&&m.data[0].tenant_id===a.tenant&&m.data[0].active===true);
+            }
+            mark('BASELINE_PASS');
+            mark('LIVE_DATA_API_PASS');
+          }catch{mark('FAIL_'+stage);failed=true}
+          finally{
+            let cleanup=true;
+            for(const token of tokens){
+              try{const r=await call('/auth/v1/logout?scope=global','POST',token);if(![200,204].includes(r.status))cleanup=false;}catch{cleanup=false}
+            }
+            mark(cleanup?'SESSION_CLEANUP_PASS':'SESSION_CLEANUP_FAIL');
+            if(failed||!cleanup)process.exitCode=1;
           }
-          trap cleanup EXIT
-          for n in $(seq 1 30); do
-            if grep -qx MAMOOR_BFF_SERVER_READY server.log; then break; fi
-            kill -0 "$pid"
-            sleep 1
-          done
-          grep -qx MAMOOR_BFF_SERVER_READY server.log
-          env -u MAMOOR_DEV_SUPABASE_URL -u MAMOOR_DEV_SUPABASE_PUBLISHABLE_KEY -u MAMOOR_FEASIBILITY_A_PASSWORD -u MAMOOR_FEASIBILITY_B_PASSWORD node browser.mjs
+          NODE
