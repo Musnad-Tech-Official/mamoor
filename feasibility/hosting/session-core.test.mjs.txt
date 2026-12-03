@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createSessionPolicy,COOKIE,MAX_BODY,readBody} from "./session-core.mjs";
+const origin="https://example.invalid",email="fixture@example.invalid";
+const fakePassword="not-a-real-password", id="a".repeat(64), csrf="b".repeat(64);
+const loginBody=JSON.stringify({email,password:fakePassword});
+function setup(options={}) {
+  let now=1000, seq=0, alarmAt=null, chain=Promise.resolve();
+  const data=new Map(),calls=[];
+  const store={get:async k=>data.get(k),put:async(k,v)=>{data.set(k,structuredClone(v));},delete:async k=>data.delete(k),setAlarm:async t=>{alarmAt=t;},deleteAlarm:async()=>{alarmAt=null;}};
+  const auth=async(path,method,token,body)=>{
+    calls.push(path);
+    if(options.auth) return options.auth(path,method,token,body);
+    if(path.startsWith("token?"))return {status:200,data:{access_token:"dummy-token",user:{id:"fixture-id",email}}};
+    if(path==="user")return {status:200,data:{id:"fixture-id",email}};
+    return {status:204};
+  };
+  const policy=createSessionPolicy({origin,email,admit:req=>req.headers.get("x-fixture-admission")==="test-only",auth,store,clock:()=>now,random:()=>++seq%2?id:csrf,serialize:fn=>{const p=chain.then(fn);chain=p.catch(()=>{});return p;}});
+  const req=(path,method="GET",headers={},body)=>new Request(origin+path,{method,headers,...(body===undefined?{}:{body,duplex:"half"})});
+  const login=(headers={},body=loginBody)=>policy.handle(req("/login","POST",{origin,"content-type":"application/json","x-fixture-admission":"test-only",...headers},body));
+  const session=(path="/protected",method="GET",headers={})=>policy.handle(req(path,method,{cookie:COOKIE+"="+id,origin,"x-csrf-token":csrf,...headers}));
+  return {policy,store,data,calls,login,session,req,advance:n=>now+=n,alarmAt:()=>alarmAt};
+}
+test("reject admission before budget or upstream access",async()=>{const x=setup();for(let i=0;i<8;i++)assert.equal((await x.login({"x-fixture-admission":"wrong"})).status,403);assert.equal(x.data.has("attempts"),false);assert.equal(x.calls.length,0);assert.equal((await x.login({origin:"https://other.invalid"})).status,403);assert.equal((await x.login()).status,200);});
+test("actual oversized body denied with absent or forged declared length",async()=>{const x=setup(),big="x".repeat(MAX_BODY+1);assert.equal((await x.login({},big)).status,413);assert.equal((await x.login({"content-length":"1"},big)).status,413);assert.equal((await x.login({"content-length":"1"},loginBody)).status,400);assert.equal(x.data.has("attempts"),false);});
+test("multi-chunk body size uses bytes, not character count",async()=>{const x=setup();const enc=new TextEncoder();const parts=[enc.encode("ا".repeat(600)),enc.encode("ا".repeat(600))];const stream=new ReadableStream({start(c){parts.forEach(p=>c.enqueue(p));c.close();}});assert.equal((await x.login({},stream)).status,413);assert.equal(x.calls.length,0);});
+test("strict JSON and valid shape required before budget",async()=>{const x=setup();for(const body of ["{","null","[]",JSON.stringify({email,password:"",extra:true}),JSON.stringify({email:"else@example.invalid",password:fakePassword})])assert.equal((await x.login({},body)).status,400);assert.equal((await x.login({"content-type":"text/plain"})).status,415);assert.equal(x.data.size,0);});
+test("cookie is opaque and flags are set; no token returned",async()=>{const x=setup(),r=await x.login();assert.equal(r.status,200);assert.equal(r.headers.get("set-cookie"),COOKIE+"="+id+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=300");assert.deepEqual(await r.json(),{csrf});assert.equal(x.data.get("session").token,"dummy-token");assert.equal(x.data.get("session").active,true);assert.equal(x.alarmAt(),301000);assert.equal((await x.session()).status,200);});
+test("missing, invalid, duplicate session, and wrong method denied",async()=>{const x=setup();await x.login();assert.equal((await x.policy.handle(x.req("/protected"))).status,401);assert.equal((await x.session("/protected","GET",{cookie:COOKIE+"="+"c".repeat(64)})).status,401);assert.equal((await x.session("/protected","GET",{cookie:COOKIE+"="+id+"; "+COOKIE+"="+id})).status,401);assert.equal((await x.session("/protected","POST")).status,405);assert.equal((await x.session("/unknown")).status,404);});
+test("CSRF and origin required before mutation",async()=>{const x=setup();await x.login();const n=x.calls.length;assert.equal((await x.session("/change","POST",{"x-csrf-token":""})).status,403);assert.equal((await x.session("/change","POST",{origin:"https://other.invalid"})).status,403);assert.equal(x.calls.length,n);assert.equal((await x.session("/change","POST")).status,200);});
+test("logout revokes and deletes session and alarm, stale cookie denied",async()=>{const x=setup();await x.login();const r=await x.session("/logout","POST");assert.equal(r.status,200);assert.match(r.headers.get("set-cookie"),/Max-Age=0/);assert.equal(x.data.has("session"),false);assert.equal(x.alarmAt(),null);assert.equal((await x.session()).status,401);assert.equal(x.calls.at(-1),"logout?scope=global");});
+test("expiry alarm revokes; early alarm reschedules",async()=>{const x=setup();await x.login();await x.policy.alarm();assert.equal(x.alarmAt(),301000);x.advance(300001);await x.policy.alarm();assert.equal(x.data.has("session"),false);assert.equal(x.alarmAt(),null);assert.equal((await x.session()).status,401);});
+test("failed revocation leaves non-active retry record, alarm can recover",async()=>{let fail=true;const x=setup({auth:async path=>path.startsWith("token?")?{status:200,data:{access_token:"dummy-token",user:{id:"fixture-id",email}}}:path==="user"?{status:200,data:{id:"fixture-id",email}}:{status:fail?503:204}});await x.login();assert.equal((await x.session("/logout","POST")).status,503);assert.equal(x.data.get("session").active,false);assert.equal((await x.session()).status,401);assert.equal(x.alarmAt(),31000);fail=false;await x.policy.alarm();assert.equal(x.data.has("session"),false);});
+test("unexpected returned identity revokes without issuing cookie",async()=>{const x=setup({auth:async path=>path.startsWith("token?")?{status:200,data:{access_token:"dummy-token",user:{id:"wrong",email:"other@example.invalid"}}}:{status:204}});const r=await x.login();assert.equal(r.status,401);assert.equal(r.headers.has("set-cookie"),false);assert.equal(x.data.has("session"),false);assert.equal(x.calls.at(-1),"logout?scope=global");});
+test("upstream identity mismatch denies authenticated request",async()=>{const x=setup({auth:async path=>path.startsWith("token?")?{status:200,data:{access_token:"dummy-token",user:{id:"fixture-id",email}}}:{status:200,data:{id:"other",email}}});await x.login();assert.equal((await x.session()).status,401);});
+test("six failed authorized attempts exhaust budget; seventh never calls upstream",async()=>{const x=setup({auth:async()=>({status:401})});for(let i=0;i<6;i++)assert.equal((await x.login()).status,401);assert.equal((await x.login()).status,429);assert.equal(x.calls.length,6);});
+test("simultaneous authorized login permits one active session",async()=>{const x=setup();const r=await Promise.all([x.login(),x.login()]);assert.deepEqual(r.map(y=>y.status).sort(),[200,409]);assert.equal(x.calls.length,1);});
+test("storage write failure cannot issue cookie; attempts upstream cleanup",async()=>{const x=setup();const put=x.store.put;x.store.put=async(k,v)=>{if(k==="session")throw Error("fake storage failure");return put(k,v);};const r=await x.login();assert.equal(r.status,503);assert.equal(r.headers.has("set-cookie"),false);assert.equal(x.calls.at(-1),"logout?scope=global");});
+test("malformed UTF-8 rejected",async()=>{const x=setup();assert.equal((await x.login({},new Uint8Array([0xc3,0x28]))).status,400);assert.equal(x.calls.length,0);});
