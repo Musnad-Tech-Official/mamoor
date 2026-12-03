@@ -1,0 +1,120 @@
+import { DurableObject } from "cloudflare:workers";
+
+const ORIGIN = "https://mamoor-feasibility.musnadtech-hq.workers.dev";
+const SUPABASE = "https://nachwujhjnueykcvzeiu.supabase.co";
+const EMAIL = "mamoor-feasibility-a@example.com";
+const COOKIE = "__Host-mamoor_session";
+const TTL = 300;
+const HEX = /^[a-f0-9]{64}$/;
+const html = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>معمور | تجربة الاستضافة</title></head><body><main><h1>معمور — Mamoor</h1><p>واجهة اختبار مؤقتة، دون بيانات حقيقية.</p></main></body></html>';
+function response(status, data, extra = {}) {
+  return new Response(JSON.stringify(data), { status, headers: {
+    "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", ...extra
+  }});
+}
+const random = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), x => x.toString(16).padStart(2,"0")).join("");
+function cookie(req) {
+  const matches = (req.headers.get("cookie") || "").split(";").map(v => v.trim()).filter(v => v.startsWith(COOKIE + "="));
+  if (matches.length !== 1) return null;
+  const v = matches[0].slice(COOKIE.length + 1);
+  return HEX.test(v) ? v : null;
+}
+const cookieHeader = (v, age) => COOKIE + "=" + v + "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + age;
+function equal(a,b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0; for(let i=0;i<a.length;i++) diff |= a.charCodeAt(i)^b.charCodeAt(i);
+  return diff === 0;
+}
+async function auth(env, path, method="GET", token, body) {
+  if (!env.SUPABASE_PUBLISHABLE_KEY?.startsWith("sb_publishable_")) throw new Error("configuration");
+  const headers = { apikey: env.SUPABASE_PUBLISHABLE_KEY, accept:"application/json" };
+  if(token) headers.authorization = "Bearer " + token;
+  if(body) headers["content-type"] = "application/json";
+  const r = await fetch(SUPABASE + "/auth/v1/" + path, {method, headers, redirect:"error", signal:AbortSignal.timeout(8000), ...(body ? {body:JSON.stringify(body)} : {})});
+  let data = null; try { data=await r.json(); } catch {}
+  return {status:r.status,data};
+}
+export class MamoorFixtureSession extends DurableObject {
+  async revoke(s) {
+    const r = await auth(this.env,"logout?scope=global","POST",s.token);
+    if (![200,204].includes(r.status)) throw new Error("revocation");
+    await this.ctx.storage.delete("session");
+    await this.ctx.storage.deleteAlarm();
+  }
+  async alarm() {
+    const s = await this.ctx.storage.get("session");
+    if (!s) return;
+    if (s.expires > Date.now()) { await this.ctx.storage.setAlarm(s.expires); return; }
+    await this.revoke(s);
+  }
+  async fetch(req) {
+    try {
+      const path = new URL(req.url).pathname;
+      if (path === "/login" && req.method === "POST") {
+        if(req.headers.get("origin") !== ORIGIN) return response(403,{ok:false});
+        const length=Number(req.headers.get("content-length"));
+        if (!Number.isFinite(length) || length<=0 || length>2048) return response(400,{ok:false});
+        const body=await req.json();
+        if(body?.email!==EMAIL || typeof body.password!=="string" || !body.password || body.password.length>256) return response(400,{ok:false});
+        return await this.ctx.blockConcurrencyWhile(async () => {
+          const existing=await this.ctx.storage.get("session");
+          if(existing) {
+            if(existing.expires>Date.now()) return response(409,{ok:false});
+            await this.revoke(existing);
+          }
+          const attempts=(await this.ctx.storage.get("attempts"))||0;
+          if(attempts>=6) return response(429,{ok:false});
+          await this.ctx.storage.put("attempts",attempts+1);
+          const r=await auth(this.env,"token?grant_type=password","POST",undefined,{email:EMAIL,password:body.password});
+          const token=r.data?.access_token;
+          if(r.status!==200 || !token || r.data?.user?.email!==EMAIL || !r.data?.user?.id) {
+            if(token) await auth(this.env,"logout?scope=global","POST",token);
+            return response(401,{ok:false});
+          }
+          const s={id:random(),csrf:random(),uid:r.data.user.id,token,expires:Date.now()+TTL*1000};
+          try {
+            await this.ctx.storage.put("session",s);
+            await this.ctx.storage.setAlarm(s.expires);
+          } catch {
+            await this.revoke(s);
+            return response(503,{ok:false});
+          }
+          return response(200,{csrf:s.csrf},{"Set-Cookie":cookieHeader(s.id,TTL)});
+        });
+      }
+      const id=cookie(req);
+      if(!id) return response(401,{ok:false});
+      return await this.ctx.blockConcurrencyWhile(async () => {
+        const s=await this.ctx.storage.get("session");
+        if(!s||!equal(id,s.id)) return response(401,{ok:false});
+        if(s.expires<=Date.now()) { await this.revoke(s); return response(401,{ok:false}); }
+        if(path!=="/protected" && (req.headers.get("origin")!==ORIGIN || !equal(req.headers.get("x-csrf-token"),s.csrf))) return response(403,{ok:false});
+        const u=await auth(this.env,"user","GET",s.token);
+        if(u.status!==200 || u.data?.id!==s.uid || u.data?.email!==EMAIL) return response(401,{ok:false});
+        if(path==="/logout") {
+          await this.revoke(s);
+          return response(200,{ok:true},{"Set-Cookie":cookieHeader("",0)});
+        }
+        return response(200,{ok:true});
+      });
+    } catch { return response(503,{ok:false}); }
+  }
+}
+export default {
+  async fetch(req, env) {
+    const u=new URL(req.url);
+    if(u.origin!==ORIGIN || u.search) return response(404,{ok:false});
+    if(u.pathname==="/" && req.method==="GET") return new Response(html,{headers:{
+      "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"
+    }});
+    const expected={"/login":"POST","/protected":"GET","/change":"POST","/logout":"POST"}[u.pathname];
+    if(!expected) return response(404,{ok:false});
+    if(req.method!==expected) return response(405,{ok:false});
+    if(u.pathname!=="/login"&&!cookie(req)) return response(401,{ok:false});
+    if(u.pathname==="/login"&&req.headers.get("origin")!==ORIGIN) return response(403,{ok:false});
+    try {
+      return await env.SESSIONS.getByName("mamoor-fixture-single").fetch(req);
+    } catch { return response(503,{ok:false}); }
+  }
+};
