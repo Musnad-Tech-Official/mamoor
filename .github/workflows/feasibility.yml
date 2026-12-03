@@ -49,11 +49,11 @@ jobs:
           trap 'rm -rf "$d"' EXIT
           cp feasibility/reports/worker-xlsx-simulation.mjs.txt "$d/probe.mjs"
           cd "$d"
-          printf '%s\n' '{"name":"mamoor-offline-report-simulation","version":"0.0.0","private":true,"type":"module","dependencies":{"exceljs":"4.4.0","miniflare":"4.20260730.0"},"overrides":{"uuid":"11.1.1"}}' > package.json
+          printf '%s\n' '{"name":"mamoor-offline-report-simulation","version":"0.0.0","private":true,"type":"module","dependencies":{"exceljs":"4.4.0","miniflare":"4.20260730.0"},"overrides":{"uuid":"11.1.1","miniflare":{"sharp":"0.35.6","undici":"7.30.2","ws":"8.23.0"}}}}' > package.json
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit
           sha256sum package-lock.json
-          npm ls miniflare workerd exceljs uuid
+          npm ls miniflare workerd exceljs uuid sharp undici ws
           node probe.mjs
           echo MAMOOR_REPORT_RUNTIME_SIMULATION_PASS
