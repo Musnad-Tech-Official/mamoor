@@ -156,15 +156,13 @@ jobs:
           trap 'rm -rf "$d"' EXIT
           cp feasibility/reports/netlify-pdf.mjs.txt "$d/netlify-pdf.mjs"
           cp feasibility/reports/netlify-pdf.test.mjs.txt "$d/netlify-pdf.test.mjs"
+          cp feasibility/reports/netlify-pdf.package-lock.json.txt "$d/package-lock.json"
           cd "$d"
           printf '%s\n' '{"name":"mamoor-netlify-pdf-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"playwright":"1.65.1","@expo-google-fonts/tajawal":"0.4.1"}}' > package.json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo "fef7110f7e7abdece9956e6f74b92d8a9dd96e348a2c994c2559e663f106503f  package-lock.json" | sha256sum -c -
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit
           sha256sum package-lock.json
-          echo MAMOOR_PUBLIC_PDF_LOCK_BEGIN
-          cat package-lock.json
-          echo MAMOOR_PUBLIC_PDF_LOCK_END
           npm view @sparticuz/chromium version dist.unpackedSize --json
           npm view @sparticuz/chromium versions --json
           export PLAYWRIGHT_BROWSERS_PATH="$d/browsers"
