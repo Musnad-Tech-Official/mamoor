@@ -285,7 +285,7 @@ jobs:
           set -euo pipefail
           d="$(mktemp -d)"
           trap 'rm -rf "$d"' EXIT
-          for f in blobs-session-store netlify-blobs-probe netlify-blobs-probe.test; do
+          for f in blobs-session-store netlify-blobs-probe netlify-blobs-probe.test netlify-blobs-runtime netlify-blobs-runtime.test netlify-session-handler session-core; do
             cp "feasibility/hosting/$f.mjs.txt" "$d/$f.mjs"
           done
           cp feasibility/hosting/netlify-blobs-probe.package-lock.json.txt "$d/package-lock.json"
@@ -300,3 +300,5 @@ jobs:
           test "$(wc -c < package-lock.json)" -le 65536
           node --test netlify-blobs-probe.test.mjs
           echo MAMOOR_BLOBS_PROBE_OFFLINE_PASS
+          node --test netlify-blobs-runtime.test.mjs
+          echo MAMOOR_BLOBS_BFF_OFFLINE_PASS
