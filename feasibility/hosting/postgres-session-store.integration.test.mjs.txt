@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import {createPostgresSessionStore} from "./postgres-session-store.mjs";
+import {createNetlifySessionHandler} from "./netlify-session-handler.mjs";
 const runtime="mamoor_feasibility_session_runtime";
 const table="mamoor_feasibility_session.state";
 const markerA="a".repeat(64),markerB="b".repeat(64);
@@ -87,4 +88,72 @@ test("server-side connection termination cannot clear durable recovery marker",a
   const row=await withClient(runtime,async c=>(await c.query("SELECT attempts,recovery_marker FROM "+table)).rows[0]);
   assert.deepEqual(row,{attempts:1,recovery_marker:markerA});
   await reset();
+});
+
+const origin="https://fixture.example.invalid",email="fixture@example.invalid",admission="e".repeat(64);
+function harness(failLogout=false){
+  let now=1000,seq=0;
+  const calls=[];
+  const auth=async(path)=>{
+    calls.push(path);
+    if(path==="token?grant_type=password")return {status:200,data:{access_token:"offline-synthetic-token",user:{id:"offline-user",email}}};
+    if(path==="user")return {status:200,data:{id:"offline-user",email}};
+    if(path==="logout?scope=global")return {status:failLogout?503:204};
+    assert.fail("unexpected Auth operation");
+  };
+  const make=()=>createNetlifySessionHandler({origin,email,admission,adapter:createPostgresSessionStore(()=>client()),auth,clock:()=>now,random:()=> (++seq).toString(16).padStart(64,"0")});
+  const request=(path,method="GET",headers={},body)=>new Request(origin+path,{method,headers,...(body===undefined?{}:{body})});
+  async function login(){
+    const r=await make().handle(request("/login","POST",{origin,"content-type":"application/json","x-fixture-admission":admission},JSON.stringify({email,password:"offline-only"})));
+    assert.equal(r.status,200);
+    const setCookie=r.headers.get("set-cookie");
+    assert.match(setCookie,/HttpOnly; Secure; SameSite=Strict; Max-Age=300/);
+    assert.match(setCookie,/^__Host-mamoor_session=[a-f0-9]{64}; Path=\//);
+    const payload=await r.json();assert.deepEqual(Object.keys(payload),["csrf"]);
+    return {cookie:setCookie.split(";")[0],origin,"x-csrf-token":payload.csrf};
+  }
+  return {make,request,login,calls,advance:ms=>now+=ms};
+}
+async function fixtureRow(){return withClient(runtime,async c=>(await c.query("SELECT attempts,session_data,alarm_at,recovery_marker FROM "+table)).rows[0]);}
+test("composed handler persists opaque session across real connections, enforces CSRF, and cleans up logout",async()=>{
+  await reset();
+  try{
+    const x=harness(),h=await x.login();
+    const initial=await fixtureRow();
+    assert.equal(initial.session_data.active,true);assert.equal(initial.recovery_marker,null);assert.equal(Number(initial.alarm_at),301000);
+    assert.equal((await x.make().handle(x.request("/protected","GET",h))).status,200);
+    assert.equal((await x.make().handle(x.request("/change","POST",{...h,"x-csrf-token":"incorrect"}))).status,403);
+    assert.equal((await x.make().handle(x.request("/logout","POST",h))).status,200);
+    assert.equal((await x.make().handle(x.request("/protected","GET",h))).status,401);
+    const end=await fixtureRow();assert.equal(end.session_data,null);assert.equal(end.alarm_at,null);assert.equal(end.recovery_marker,null);
+    assert.equal(x.calls.filter(p=>p==="logout?scope=global").length,1);
+  }finally{await reset();}
+});
+test("internal expiry on actual SQL does not revoke early, revokes expired session once, and is not publicly routed",async()=>{
+  await reset();
+  try{
+    const x=harness(),h=await x.login();
+    assert.equal((await x.make().handle(x.request("/expire"))).status,404);
+    assert.equal((await x.make().expire()).status,204);
+    assert.equal((await fixtureRow()).session_data.active,true);
+    assert.equal(x.calls.filter(p=>p==="logout?scope=global").length,0);
+    x.advance(300001);
+    assert.equal((await x.make().expire()).status,204);
+    assert.equal((await x.make().expire()).status,204);
+    assert.equal((await x.make().handle(x.request("/protected","GET",h))).status,401);
+    const end=await fixtureRow();assert.equal(end.session_data,null);assert.equal(end.alarm_at,null);assert.equal(end.recovery_marker,null);
+    assert.equal(x.calls.filter(p=>p==="logout?scope=global").length,1);
+  }finally{await reset();}
+});
+test("uncertain revocation fails closed across real SQL connections and cannot silently retry or clear marker",async()=>{
+  await reset();
+  try{
+    const x=harness(true),h=await x.login();x.advance(300001);
+    assert.equal((await x.make().expire()).status,503);
+    const stranded=await fixtureRow();assert.equal(stranded.session_data.active,false);assert.match(stranded.recovery_marker,/^[a-f0-9]{64}$/);
+    assert.equal((await x.make().expire()).status,503);
+    assert.equal((await x.make().handle(x.request("/protected","GET",h))).status,503);
+    const again=await fixtureRow();assert.deepEqual(again,stranded);
+    assert.equal(x.calls.filter(p=>p==="logout?scope=global").length,1);
+  }finally{await reset();}
 });
