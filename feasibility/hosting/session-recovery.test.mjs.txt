@@ -5,9 +5,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 async function guardedOperation(connection, id, operation) {
-  if (!id) throw new Error("missing operation identity");
-  if (!await connection.tryLock()) return { status: "busy" };
   try {
+    if (!id) throw new Error("missing operation identity");
+    if (!await connection.tryLock()) return { status: "busy" };
     if (await connection.readMarker() !== null) return { status: "recovery-required" };
     await connection.writeMarker(id);
     // Unknown outcomes must never erase the marker. The operation must
@@ -57,6 +57,7 @@ function fakeDatabase() {
           return true;
         },
         close,
+        isClosed: () => closed,
         disconnect: close
       };
     }
@@ -86,7 +87,9 @@ test("concurrent connection cannot start a second operation", async () => {
   });
   await ready;
   try {
-    const second = await guardedOperation(db.connect(), "two", async () => assert.fail("second operation ran"));
+    const connection = db.connect();
+    const second = await guardedOperation(connection, "two", async () => assert.fail("second operation ran"));
+    assert.equal(connection.isClosed(), true);
     assert.equal(second.status, "busy");
     assert.equal(db.marker(), "one");
   } finally { release(); }
