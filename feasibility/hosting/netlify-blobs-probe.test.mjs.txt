@@ -31,3 +31,16 @@ test("pre-existing reservation or state is not overwritten or deleted",async()=>
 test("ambiguous provider operation retains reservation, denies subsequent probe",async()=>{
  const b=fake();b.fail();const h=createProbeHandler({open:()=>b,clock:()=>1000});assert.equal((await h(new Request(url),ctx)).status,503);assert.equal((await h(new Request(url),ctx)).status,409);assert(b.map.has("probe-reservation-v1"));
 });
+
+test("delayed competing create still loses CAS after first operation completes",{timeout:2000},async()=>{
+ const b=fake(),set=b.setJSON.bind(b);let creates=0,release;
+ const completed=new Promise(r=>{release=r;});
+ b.setJSON=async(k,v,o)=>{
+  if(k==="fixture-state-v1"&&o.onlyIfNew===true&&++creates===2)await completed;
+  const result=await set(k,v,o);
+  if(k==="fixture-state-v1"&&v.marker===null&&result.modified)release();
+  return result;
+ };
+ assert.equal((await runProbe(b)).status,200);
+ assert.equal(creates,2);assert.equal(b.map.size,0);
+});
