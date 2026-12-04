@@ -50,6 +50,9 @@ jobs:
           npm audit
           sha256sum package-lock.json
           npm ls pg
+          echo MAMOOR_PUBLIC_PG_LOCK_BEGIN
+          cat package-lock.json
+          echo MAMOOR_PUBLIC_PG_LOCK_END
           node --test netlify-runtime.test.mjs
           echo MAMOOR_NETLIFY_RUNTIME_OFFLINE_PASS
   offline-report-simulation:
