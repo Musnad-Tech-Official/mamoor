@@ -57,6 +57,27 @@ printf '%s\n' '{"name":"mamoor-netlify-blobs-probe","version":"0.0.0","private":
   rm entry.test.mjs runtime.test.mjs
 )
 echo MAMOOR_NETLIFY_BLOBS_BFF_PACKAGE_PASS
+# Temporary scheduled cleanup: no HTTP route, fixed calendar window.
+mkdir "$out/session-expiry"
+for f in session-core netlify-session-handler blobs-session-store netlify-blobs-runtime netlify-blobs-maintenance; do
+  cp "$src/$f.mjs.txt" "$out/session-expiry/$f.mjs"
+done
+cp "$src/netlify-blobs-scheduled.mjs.txt" "$out/session-expiry/index.mjs"
+cp "$src/netlify-blobs-probe.package-lock.json.txt" "$out/session-expiry/package-lock.json"
+cp "$out/session/package.json" "$out/session-expiry/package.json"
+(
+  cd "$out/session-expiry"
+  echo "fafcd6b09e953e873f5754dc33e775b873dcb22acff4df879f1a85c3c4ab2daa  package-lock.json" | sha256sum -c -
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm audit
+  node --check index.mjs
+  grep -Fx 'export const config={schedule:"*/2 16,17 4 12 *"};' index.mjs
+  sed 's|"./netlify-blobs-scheduled.mjs"|"./index.mjs"|' "$root/$src/netlify-blobs-scheduled.test.mjs.txt" > rehearsal.test.mjs
+  cp "$root/$src/netlify-blobs-maintenance.test.mjs.txt" maintenance.test.mjs
+  node --test rehearsal.test.mjs maintenance.test.mjs
+  rm rehearsal.test.mjs maintenance.test.mjs
+)
+echo MAMOOR_NETLIFY_BLOBS_SCHEDULE_PACKAGE_PASS
 # Protected owner-only test page; no secret or external dependency.
 mkdir "$out/session-test"
 cp "$src/netlify-session-test-page.mjs.txt" "$out/session-test/index.mjs"
@@ -126,7 +147,7 @@ clean_generated_output apps/universal/dist
 pnpm --filter @mamoor/universal exec expo export --platform web
 test -s apps/universal/dist/index.html
 test -n "$(find apps/universal/dist/_expo/static/js/web -type f -name '*.js' -size +0c -print -quit)"
-test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'blobs-session-store.mjs' -o -name 'netlify-blobs-runtime.mjs' -o -name 'netlify-blobs-entry.mjs' -o -name 'netlify-blobs-probe.mjs' -o -name 'netlify-xlsx.mjs' -o -name 'font-data.mjs' -o -name 'browserless-package-probe.pdf' -o -name 'netlify-browserless-pdf.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
+test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'blobs-session-store.mjs' -o -name 'netlify-blobs-runtime.mjs' -o -name 'netlify-blobs-entry.mjs' -o -name 'netlify-blobs-maintenance.mjs' -o -name 'netlify-blobs-scheduled.mjs' -o -name 'netlify-blobs-probe.mjs' -o -name 'netlify-xlsx.mjs' -o -name 'font-data.mjs' -o -name 'browserless-package-probe.pdf' -o -name 'netlify-browserless-pdf.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
 printf '%s\n' '/* /index.html 200' > apps/universal/dist/_redirects
 git diff --exit-code -- pnpm-lock.yaml
 echo MAMOOR_NETLIFY_PACKAGE_REHEARSAL_PASS
