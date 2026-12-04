@@ -57,6 +57,17 @@ printf '%s\n' '{"name":"mamoor-netlify-blobs-probe","version":"0.0.0","private":
   rm entry.test.mjs runtime.test.mjs
 )
 echo MAMOOR_NETLIFY_BLOBS_BFF_PACKAGE_PASS
+# Protected owner-only test page; no secret or external dependency.
+mkdir "$out/session-test"
+cp "$src/netlify-session-test-page.mjs.txt" "$out/session-test/index.mjs"
+(
+  cd "$out/session-test"
+  node --check index.mjs
+  sed 's|"./netlify-session-test-page.mjs"|"./index.mjs"|' "$root/$src/netlify-session-test-page.test.mjs.txt" > rehearsal.test.mjs
+  node --test rehearsal.test.mjs
+  rm rehearsal.test.mjs
+)
+echo MAMOOR_NETLIFY_SESSION_TEST_PAGE_PASS
 # Isolate the report dependency graph from the session function.
 reports=feasibility/reports
 mkdir "$out/xlsx"
