@@ -101,3 +101,34 @@ jobs:
           export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           bash feasibility/hosting/netlify-build.sh.txt
+
+  offline-netlify-xlsx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Verify synthetic XLSX and owner-only handler offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          cp feasibility/reports/netlify-xlsx.mjs.txt "$d/netlify-xlsx.mjs"
+          cp feasibility/reports/netlify-xlsx.test.mjs.txt "$d/netlify-xlsx.test.mjs"
+          cd "$d"
+          printf '%s\n' '{"name":"mamoor-netlify-xlsx-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"exceljs":"4.4.0"},"overrides":{"uuid":"11.1.1"}}' > package.json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit
+          sha256sum package-lock.json
+          echo MAMOOR_PUBLIC_XLSX_LOCK_BEGIN
+          cat package-lock.json
+          echo MAMOOR_PUBLIC_XLSX_LOCK_END
+          node --test netlify-xlsx.test.mjs
+          echo MAMOOR_NETLIFY_XLSX_OFFLINE_PASS
