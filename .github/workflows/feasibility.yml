@@ -244,10 +244,17 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit
           sha256sum package-lock.json
+          echo MAMOOR_PUBLIC_BROWSERLESS_LOCK_BEGIN
+          cat package-lock.json
+          echo MAMOOR_PUBLIC_BROWSERLESS_LOCK_END
           echo MAMOOR_BROWSERLESS_PDF_PACKAGE_BYTES "$(du -sb node_modules | cut -f1)"
           node candidate.mjs
           test -s browserless-synthetic.pdf
           if command -v pdfinfo >/dev/null; then pdfinfo browserless-synthetic.pdf; fi
           if command -v pdffonts >/dev/null; then pdffonts browserless-synthetic.pdf; fi
           if command -v pdftotext >/dev/null; then pdftotext -layout browserless-synthetic.pdf extracted.txt; cat extracted.txt; fi
+          test "$(stat -c%s browserless-synthetic.pdf)" -le 65536
+          echo MAMOOR_SYNTHETIC_PDF_BASE64_BEGIN
+          base64 -w 76 browserless-synthetic.pdf
+          echo MAMOOR_SYNTHETIC_PDF_BASE64_END
           echo MAMOOR_BROWSERLESS_PDF_CANDIDATE_GENERATION_PASS
