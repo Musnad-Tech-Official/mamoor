@@ -1,0 +1,22 @@
+-- CR-003 / TASK-029 temporary development fixture only.
+-- No credentials. No production or Auth-managed objects.
+CREATE ROLE mamoor_feasibility_session_runtime
+  NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4;
+CREATE SCHEMA mamoor_feasibility_session;
+REVOKE ALL ON SCHEMA mamoor_feasibility_session FROM PUBLIC, anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA mamoor_feasibility_session TO mamoor_feasibility_session_runtime;
+CREATE TABLE mamoor_feasibility_session.state (
+  slot smallint PRIMARY KEY CHECK (slot = 1),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 6),
+  session_data jsonb CHECK (session_data IS NULL OR jsonb_typeof(session_data) = 'object'),
+  alarm_at bigint CHECK (alarm_at IS NULL OR alarm_at > 0),
+  recovery_marker text CHECK (recovery_marker IS NULL OR recovery_marker ~ '^[a-f0-9]{64}$')
+);
+INSERT INTO mamoor_feasibility_session.state (slot) VALUES (1);
+REVOKE ALL ON TABLE mamoor_feasibility_session.state FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE mamoor_feasibility_session.state TO mamoor_feasibility_session_runtime;
+GRANT UPDATE (attempts, session_data, alarm_at, recovery_marker) ON TABLE mamoor_feasibility_session.state TO mamoor_feasibility_session_runtime;
+ALTER TABLE mamoor_feasibility_session.state ENABLE ROW LEVEL SECURITY;
+CREATE POLICY fixture_read ON mamoor_feasibility_session.state FOR SELECT TO mamoor_feasibility_session_runtime USING (slot = 1);
+CREATE POLICY fixture_update ON mamoor_feasibility_session.state FOR UPDATE TO mamoor_feasibility_session_runtime USING (slot = 1) WITH CHECK (slot = 1);
