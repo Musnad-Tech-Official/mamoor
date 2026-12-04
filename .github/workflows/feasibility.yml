@@ -288,17 +288,15 @@ jobs:
           for f in blobs-session-store netlify-blobs-probe netlify-blobs-probe.test; do
             cp "feasibility/hosting/$f.mjs.txt" "$d/$f.mjs"
           done
+          cp feasibility/hosting/netlify-blobs-probe.package-lock.json.txt "$d/package-lock.json"
           cd "$d"
           printf '%s\n' '{"name":"mamoor-netlify-blobs-probe","version":"0.0.0","private":true,"type":"module","dependencies":{"@netlify/blobs":"11.1.12"}}' > package.json
           npm view @netlify/blobs@11.1.12 version engines license dist.integrity --json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo "fafcd6b09e953e873f5754dc33e775b873dcb22acff4df879f1a85c3c4ab2daa  package-lock.json" | sha256sum -c -
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit
           sha256sum package-lock.json
           node --input-type=module -e 'import assert from "node:assert/strict";import {readFileSync} from "node:fs";const l=JSON.parse(readFileSync("package-lock.json","utf8"));assert.equal(l.packages["node_modules/@netlify/blobs"].version,"11.1.12");for(const [k,v] of Object.entries(l.packages)){if(k){assert(v.resolved.startsWith("https://registry.npmjs.org/"));assert(v.integrity);}}'
           test "$(wc -c < package-lock.json)" -le 65536
-          echo MAMOOR_BLOBS_LOCK_BEGIN
-          base64 -w 80 package-lock.json
-          echo MAMOOR_BLOBS_LOCK_END
           node --test netlify-blobs-probe.test.mjs
           echo MAMOOR_BLOBS_PROBE_OFFLINE_PASS
