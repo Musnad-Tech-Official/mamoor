@@ -1,5 +1,0 @@
-# CR-004 — protected synthetic Blobs probe readiness
-
-Reviewed executable head: 9d09453c5ad10e182678a1218ff6366596ed0acf.
-CI: https://github.com/Musnad-Tech-Official/mamoor/actions/runs/47361432779 — eight jobs successful; isolated SDK and packaged probe 6/6 tests each. No audit findings. Retained SDK lock SHA256 fafcd6b09e953e873f5754dc33e775b873dcb22acff4df879f1a85c3c4ab2daa.
-Scope: one existing protected temporary feasibility site, one fixed synthetic storage probe. No actual authentication token, DB password, session enablement, production release or protection change. Runtime test remains required; offline evidence is not hosted verification.

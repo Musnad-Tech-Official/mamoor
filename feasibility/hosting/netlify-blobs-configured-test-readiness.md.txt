@@ -1,3 +1,0 @@
-# CR-004 v1.1 — configured temporary session test readiness
-
-Reviewed executable head 73760116e5cdb264588e4b25b5d99e30c816cabe. CI https://github.com/Musnad-Tech-Official/mamoor/actions/runs/47388423070 all eight jobs successful; staged BFF 10/10, scheduler and maintenance 10/10, owner interface 4/4. Renewed nonsecret runtime configuration only; login deadline 2026-12-04T18:02:00Z and bounded maintenance through 18:17Z. This deploy is not authorization to start actual authentication until the current deploy and stopped builds are verified. Existing team-login protection remains mandatory. No raw admission, password, privileged credentials, final hosting selection or production release. Remove temporary configuration and schedule after verified cleanup.
