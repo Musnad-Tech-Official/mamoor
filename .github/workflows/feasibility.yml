@@ -267,3 +267,38 @@ jobs:
           base64 -w 76 review.png
           echo MAMOOR_SYNTHETIC_PDF_PNG_END
           echo MAMOOR_BROWSERLESS_PDF_VISUAL_EVIDENCE_READY
+
+  offline-netlify-blobs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Audit isolated SDK and run synthetic provider probe tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          for f in blobs-session-store netlify-blobs-probe netlify-blobs-probe.test; do
+            cp "feasibility/hosting/$f.mjs.txt" "$d/$f.mjs"
+          done
+          cd "$d"
+          printf '%s\n' '{"name":"mamoor-netlify-blobs-probe","version":"0.0.0","private":true,"type":"module","dependencies":{"@netlify/blobs":"11.1.12"}}' > package.json
+          npm view @netlify/blobs@11.1.12 version engines license dist.integrity --json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit
+          sha256sum package-lock.json
+          node --input-type=module -e 'import assert from "node:assert/strict";import {readFileSync} from "node:fs";const l=JSON.parse(readFileSync("package-lock.json","utf8"));assert.equal(l.packages["node_modules/@netlify/blobs"].version,"11.1.12");for(const [k,v] of Object.entries(l.packages)){if(k){assert(v.resolved.startsWith("https://registry.npmjs.org/"));assert(v.integrity);}}'
+          test "$(wc -c < package-lock.json)" -le 65536
+          echo MAMOOR_BLOBS_LOCK_BEGIN
+          base64 -w 80 package-lock.json
+          echo MAMOOR_BLOBS_LOCK_END
+          node --test netlify-blobs-probe.test.mjs
+          echo MAMOOR_BLOBS_PROBE_OFFLINE_PASS
