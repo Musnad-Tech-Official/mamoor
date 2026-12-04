@@ -100,7 +100,13 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
           export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          mkdir -p apps/universal/dist build/mamoor-netlify-functions
+          printf '%s\n' stale > apps/universal/dist/.mamoor-stale-probe
+          printf '%s\n' stale > build/mamoor-netlify-functions/.mamoor-stale-probe
           bash feasibility/hosting/netlify-build.sh.txt
+          test ! -e apps/universal/dist/.mamoor-stale-probe
+          test ! -e build/mamoor-netlify-functions/.mamoor-stale-probe
+          echo MAMOOR_CACHED_OUTPUT_REGRESSION_PASS
 
   offline-netlify-xlsx:
     runs-on: ubuntu-24.04
