@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {createBlobsSessionStore} from "./blobs-session-store.mjs";
+import {createMaintenance} from "./netlify-blobs-maintenance.mjs";
+const now=1796398500000,deadline=now+60000;
+const context={site:{id:"06e3778e-2782-40e4-99c9-370686ad2b54"},deploy:{context:"production",published:true}};
+const env={MAMOOR_BLOBS_ADMISSION_DIGEST:createHash("sha256").update(Buffer.alloc(32,1)).digest("hex"),MAMOOR_BLOBS_PUBLIC_KEY:"sb_publishable_synthetic_fixture",MAMOOR_BLOBS_LOGIN_DEADLINE:String(deadline)};
+const marker="c".repeat(64),s={id:"a".repeat(64),csrf:"b".repeat(64),uid:"fixture",token:"fake-token",expires:now-1,active:true};
+function fixture(){
+ let data=null,etag=null,seq=0,reads=0,writes=0,calls=0,opens=0;
+ const blob={async getWithMetadata(k,o){assert.equal(k,"fixture-state-v1");assert.deepEqual(o,{consistency:"strong",type:"json"});reads++;return data===null?null:{data:structuredClone(data),etag};},
+ async setJSON(k,d,o){assert.equal(k,"fixture-state-v1");if(o.onlyIfNew?data!==null:o.onlyIfMatch!==etag)return {modified:false};data=structuredClone(d);etag='"'+(++seq)+'"';writes++;return {modified:true,etag};}};
+ const adapter=createBlobsSessionStore(blob);
+ const seed=async(session,complete=true)=>adapter.run(marker,async store=>{if(session){await store.put("session",session);await store.setAlarm(session.expires);}return {complete};});
+ const transport=async(url,opts)=>{calls++;assert.equal(url,"https://nachwujhjnueykcvzeiu.supabase.co/auth/v1/logout?scope=global");assert.equal(opts.method,"POST");assert.equal(opts.headers.authorization,"Bearer fake-token");return new Response(null,{status:204});};
+ const make=(options={})=>createMaintenance({readEnv:k=>env[k],clock:()=>now,open:o=>{opens++;assert.deepEqual(o,{name:"mamoor-cr004-session",consistency:"strong"});return blob;},transport,...options});
+ return {blob,adapter,seed,make,counts:()=>({reads,writes,calls,opens}),state:()=>structuredClone(data)};
+}
+test("invalid context, absent config and outside window never open store or call Auth",async()=>{
+ const f=fixture();assert.equal(await f.make()({}),"denied");assert.equal(await f.make({readEnv:()=>undefined})(context),"disabled");assert.equal(await f.make({clock:()=>deadline+900001})(context),"outside-window");assert.equal(await f.make({clock:()=>deadline-1800001})(context),"outside-window");assert.deepEqual(f.counts(),{reads:0,writes:0,calls:0,opens:0});
+});
+test("absent, clean and active states cause no writes or Auth",async()=>{
+ const f=fixture();assert.equal(await f.make()(context),"absent");await f.seed(null);assert.equal(await f.make()(context),"clean");await f.seed({...s,expires:now+60000});const before=f.counts();assert.equal(await f.make()(context),"active");assert.equal(f.counts().writes,before.writes);assert.equal(f.counts().calls,0);
+});
+test("due session is revoked via actual policy and clean state verified",async()=>{
+ const f=fixture();await f.seed(s);assert.equal(await f.make()(context),"revoked-clean");assert.equal(f.counts().calls,1);assert.equal(f.state().session,null);assert.equal(f.state().marker,null);assert.equal(f.state().alarm,null);assert.equal(await f.make()(context),"clean");assert.equal(f.counts().calls,1);
+});
+test("durable marker blocks cleanup and upstream ambiguity never resets marker",async()=>{
+ const f=fixture();await f.seed(s,false);const before=f.counts();assert.equal(await f.make()(context),"recovery-required");assert.equal(f.counts().writes,before.writes);assert.equal(f.counts().calls,0);
+ const g=fixture();await g.seed(s);assert.equal(await g.make({transport:async()=>new Response(null,{status:503})})(context),"uncertain");assert(g.state().marker);assert.equal(g.state().session.active,false);assert.equal(await g.make()(context),"recovery-required");assert.equal(g.counts().calls,0);
+});
+test("malformed state or strong-read failure cannot be certified clean",async()=>{
+ const f=fixture();assert.equal(await f.make({open:()=>({getWithMetadata:async()=>({data:{bad:true},etag:"x"}),setJSON:()=>assert.fail()})})(context),"uncertain");
+ assert.equal(await f.make({open:()=>({getWithMetadata:async()=>{throw Error("offline")},setJSON:()=>assert.fail()})})(context),"uncertain");
+});
+test("competing marker after inspection prevents expiry; no blind retry",async()=>{
+ const f=fixture();await f.seed(s);const real=f.blob.getWithMetadata.bind(f.blob);let count=0;
+ f.blob.getWithMetadata=async(...args)=>{if(++count===2){const x=await real(...args);await f.blob.setJSON("fixture-state-v1",{...x.data,marker},{onlyIfMatch:x.etag});}return real(...args);};
+ assert.equal(await f.make()(context),"uncertain");assert.equal(f.state().marker,marker);assert.equal(f.counts().calls,0);
+});
