@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createBlobsSessionStore} from "./blobs-session-store.mjs";
+import {createNetlifySessionHandler} from "./netlify-session-handler.mjs";
+const marker=n=>n.toString(16).padStart(64,"0");
+function mock(){
+ let state=null,etag=null,seq=0,fail=null,reads=0,writes=0;
+ return {get reads(){return reads;},get writes(){return writes;},snapshot:()=>structuredClone(state),failNext(mode){fail=mode;},
+  async getWithMetadata(key,options){assert.equal(key,"fixture-state-v1");assert.deepEqual(options,{consistency:"strong",type:"json"});reads++;return state?{data:structuredClone(state),etag}:null;},
+  async setJSON(key,value,opts){
+   assert.equal(key,"fixture-state-v1");assert.equal(Object.keys(opts).length,1);writes++;
+   if(opts.onlyIfNew!==true&&opts.onlyIfMatch!==etag||opts.onlyIfNew===true&&state!==null)return {modified:false};
+   const mode=fail;fail=null;
+   if(mode==="reject")return {modified:false};
+   if(mode==="before")throw Error("synthetic transport");
+   assert.notEqual(value.revision,state?.revision);state=structuredClone(value);etag='"'+(++seq)+'"';
+   if(mode==="after")throw Error("synthetic uncertain write");
+   if(mode==="missing-etag")return {modified:true};
+   return {modified:true,etag};
+  }};
+}
+const session={id:marker(1),csrf:marker(2),uid:"synthetic-user",token:"fake-token",expires:300001,active:true};
+test("first use persists bounded state and subsequent independent adapter reads it",async()=>{
+ const b=mock();const a=createBlobsSessionStore(b);
+ assert.deepEqual(await a.run(marker(1),async s=>{assert.equal(await s.get("session"),undefined);await s.put("attempts",1);await s.put("session",session);await s.setAlarm(300001);return {complete:true,value:"saved"};}),{status:"complete",value:"saved"});
+ assert.equal(b.snapshot().marker,null);
+ await createBlobsSessionStore(b).run(marker(2),async s=>{assert.deepEqual(await s.get("session"),session);assert.equal(await s.get("attempts"),1);await s.delete("session");await s.deleteAlarm();return {complete:true};});
+ assert.equal(b.snapshot().session,null);assert.equal(b.snapshot().alarm,null);
+});
+test("simultaneous first acquisitions execute only one callback",async()=>{
+ const b=mock();let entered=0;
+ const op=async()=>{entered++;return {complete:true};};
+ const r=await Promise.all([createBlobsSessionStore(b).run(marker(1),op),createBlobsSessionStore(b).run(marker(2),op)]);
+ assert.equal(entered,1);assert.deepEqual(r.map(x=>x.status).sort(),["busy","complete"]);
+});
+test("existing marker blocks independent operation until successful completion",async()=>{
+ const b=mock();let ready,release;const started=new Promise(r=>ready=r),gate=new Promise(r=>release=r);
+ const first=createBlobsSessionStore(b).run(marker(1),async()=>{ready();await gate;return {complete:true};});
+ await started;try{assert.deepEqual(await createBlobsSessionStore(b).run(marker(2),()=>assert.fail("overlap")),{status:"recovery-required"});}finally{release();await first;}
+});
+test("ambiguous callback and interruption retain marker across adapters",async()=>{
+ for(const exception of [false,true]){
+  const b=mock();const p=createBlobsSessionStore(b).run(marker(1),async s=>{await s.put("attempts",1);if(exception)throw Error("interrupted");return {complete:false};});
+  if(exception)await assert.rejects(p);else assert.equal((await p).status,"recovery-required");
+  assert.equal(b.snapshot().marker,marker(1));assert.equal((await createBlobsSessionStore(b).run(marker(2),()=>assert.fail())).status,"recovery-required");
+ }
+});
+test("rejected, uncertain and malformed writes cannot be certified complete",async()=>{
+ for(const mode of ["reject","before","after","missing-etag"]){
+  const b=mock();const r=await createBlobsSessionStore(b).run(marker(1),async s=>{b.failNext(mode);await assert.rejects(s.put("attempts",1));return {complete:true};});
+  assert.equal(r.status,"recovery-required");assert.equal(b.snapshot().marker,marker(1));
+ }
+});
+test("ambiguous acquisition cannot execute Auth or retry",async()=>{
+ const b=mock();b.failNext("after");await assert.rejects(createBlobsSessionStore(b).run(marker(1),()=>assert.fail()));
+ assert.equal((await createBlobsSessionStore(b).run(marker(2),()=>assert.fail())).status,"recovery-required");
+});
+test("unawaited concurrent store operations cannot clear marker",async()=>{
+ const b=mock();const r=await createBlobsSessionStore(b).run(marker(1),async s=>{const p=s.put("attempts",1);await assert.rejects(s.put("attempts",2));await assert.rejects(p);return {complete:true};});
+ assert.equal(r.status,"recovery-required");assert.equal(b.snapshot().marker,marker(1));
+});
+test("invalid and excessive state fails closed",async()=>{
+ const b=mock();const r=await createBlobsSessionStore(b).run(marker(1),async s=>{await assert.rejects(s.put("session",{...session,token:"x".repeat(17000)}));return {complete:true};});
+ assert.equal(r.status,"recovery-required");assert.equal(b.snapshot().session,null);
+});
+function harness(b,failLogout=false){
+ let now=1000,seq=10;const calls=[];
+ const origin="https://fixture.example.invalid",email="fixture@example.invalid",admission=marker(4);
+ const make=()=>createNetlifySessionHandler({origin,email,admission,adapter:createBlobsSessionStore(b),clock:()=>now,random:()=>marker(++seq),auth:async path=>{calls.push(path);if(path.startsWith("token?"))return {status:200,data:{access_token:"fake-token",user:{id:"synthetic-user",email}}};if(path==="user")return {status:200,data:{id:"synthetic-user",email}};return {status:failLogout?503:204};}});
+ const req=(path,method="GET",headers={},body)=>new Request(origin+path,{method,headers,...(body?{body}:{})});
+ async function login(){const r=await make().handle(req("/login","POST",{origin,"content-type":"application/json","x-fixture-admission":admission},JSON.stringify({email,password:"offline-only"})));assert.equal(r.status,200);assert.match(r.headers.get("set-cookie"),/HttpOnly; Secure; SameSite=Strict/);return {origin,cookie:r.headers.get("set-cookie").split(";")[0],"x-csrf-token":(await r.json()).csrf};}
+ return {make,req,login,calls,advance:ms=>now+=ms};
+}
+test("composed handler persists cookie session, rejects CSRF, revokes and clears state",async()=>{
+ const b=mock(),x=harness(b),h=await x.login();
+ assert.equal((await x.make().handle(x.req("/protected","GET",h))).status,200);
+ assert.equal((await x.make().handle(x.req("/change","POST",{...h,"x-csrf-token":"invalid"}))).status,403);
+ assert.equal((await x.make().handle(x.req("/logout","POST",h))).status,200);
+ assert.equal((await x.make().handle(x.req("/protected","GET",h))).status,401);
+ assert.equal(b.snapshot().session,null);assert.equal(b.snapshot().marker,null);
+});
+test("internal expiry works and uncertain revocation blocks all further attempts",async()=>{
+ for(const fail of [false,true]){
+  const b=mock(),x=harness(b,fail),h=await x.login();
+  assert.equal((await x.make().expire()).status,204);x.advance(300001);
+  assert.equal((await x.make().expire()).status,fail?503:204);
+  assert.equal((await x.make().handle(x.req("/protected","GET",h))).status,fail?503:401);
+  assert.equal(b.snapshot().session?.active,fail?false:undefined);
+  assert.equal(x.calls.filter(p=>p==="logout?scope=global").length,1);
+ }
+});
