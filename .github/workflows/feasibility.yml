@@ -121,14 +121,12 @@ jobs:
           trap 'rm -rf "$d"' EXIT
           cp feasibility/reports/netlify-xlsx.mjs.txt "$d/netlify-xlsx.mjs"
           cp feasibility/reports/netlify-xlsx.test.mjs.txt "$d/netlify-xlsx.test.mjs"
+          cp feasibility/reports/netlify-xlsx.package-lock.json.txt "$d/package-lock.json"
           cd "$d"
           printf '%s\n' '{"name":"mamoor-netlify-xlsx-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"exceljs":"4.4.0"},"overrides":{"uuid":"11.1.1"}}' > package.json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo "f079b55d4a51d7be23bc12dca5803740c2ca9f0652564d64b50e7e51d0e8a433  package-lock.json" | sha256sum -c -
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit
           sha256sum package-lock.json
-          echo MAMOOR_PUBLIC_XLSX_LOCK_BEGIN
-          cat package-lock.json
-          echo MAMOOR_PUBLIC_XLSX_LOCK_END
           node --test netlify-xlsx.test.mjs
           echo MAMOOR_NETLIFY_XLSX_OFFLINE_PASS
