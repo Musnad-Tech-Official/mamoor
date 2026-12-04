@@ -1,0 +1,90 @@
+// CR-003: actual PostgreSQL integration on an isolated local CI Unix socket only.
+import test from "node:test";
+import assert from "node:assert/strict";
+import pg from "pg";
+import {createPostgresSessionStore} from "./postgres-session-store.mjs";
+const runtime="mamoor_feasibility_session_runtime";
+const table="mamoor_feasibility_session.state";
+const markerA="a".repeat(64),markerB="b".repeat(64);
+const host=process.env.PGHOST,port=Number(process.env.PGPORT),adminRole=process.env.MAMOOR_TEST_ADMIN;
+assert.ok(host?.startsWith("/tmp/")&&host.endsWith("/socket"));
+assert.equal(port,55432);
+assert.ok(adminRole&&adminRole!==runtime);
+function client(user=runtime){
+  return new pg.Client({host,port,user,database:"postgres",ssl:false,connectionTimeoutMillis:3000,query_timeout:4000,statement_timeout:3000});
+}
+async function withClient(user,fn){
+  const c=client(user);
+  await c.connect();
+  try{return await fn(c);}finally{await c.end();}
+}
+async function reset(){
+  await withClient(adminRole,c=>c.query("UPDATE "+table+" SET attempts=0,session_data=NULL,alarm_at=NULL,recovery_marker=NULL WHERE slot=1"));
+}
+const adapter=createPostgresSessionStore(()=>client());
+test("runtime role can read/update only granted fixture columns; other roles denied",async()=>{
+  await reset();
+  await withClient(runtime,async c=>{
+    const attrs=(await c.query("SELECT current_user AS name, current_setting('server_version_num') AS version, inet_server_addr() IS NULL AS local_socket")).rows[0];
+    assert.equal(attrs.name,runtime);assert.equal(attrs.local_socket,true);
+    console.log("MAMOOR_REAL_POSTGRES_VERSION",attrs.version);
+    assert.equal((await c.query("SELECT count(*)::int AS n FROM "+table)).rows[0].n,1);
+    assert.equal((await c.query("UPDATE "+table+" SET attempts=1 WHERE slot=1")).rowCount,1);
+    for(const sql of ["INSERT INTO "+table+" (slot) VALUES (1)","DELETE FROM "+table,"UPDATE "+table+" SET slot=1","CREATE TABLE mamoor_feasibility_session.forbidden(id int)","SELECT * FROM public.synthetic_forbidden"]){
+      await assert.rejects(c.query(sql),{code:"42501"});
+    }
+  });
+  for(const role of ["anon","authenticated","service_role"]){
+    await withClient(role,c=>assert.rejects(c.query("SELECT * FROM "+table),{code:"42501"}));
+  }
+  await reset();
+});
+test("actual SQL adapter round-trips and persists synthetic session across connections",async()=>{
+  await reset();
+  const session={id:"synthetic",active:true};
+  assert.deepEqual(await adapter.run(markerA,async s=>{
+    await s.put("attempts",2);await s.put("session",session);await s.setAlarm(1000);
+    return {complete:true,value:"saved"};
+  }),{status:"complete",value:"saved"});
+  assert.equal((await adapter.run(markerB,async s=>{
+    assert.equal(await s.get("attempts"),2);assert.deepEqual(await s.get("session"),session);
+    await s.delete("session");await s.deleteAlarm();
+    return {complete:true};
+  })).status,"complete");
+  const row=await withClient(runtime,async c=>(await c.query("SELECT * FROM "+table)).rows[0]);
+  assert.equal(row.attempts,2);assert.equal(row.session_data,null);assert.equal(row.alarm_at,null);assert.equal(row.recovery_marker,null);
+});
+test("separate real connections serialize through nonblocking advisory lock",async()=>{
+  await reset();
+  let ready,release;
+  const started=new Promise(r=>ready=r),gate=new Promise(r=>release=r);
+  const first=adapter.run(markerA,async()=>{ready();await gate;return {complete:true};});
+  await started;
+  try{assert.deepEqual(await adapter.run(markerB,async()=>assert.fail("concurrent callback ran")),{status:"busy"});}
+  finally{release();await first;}
+});
+test("ambiguous completion leaves durable marker across client disconnects",async()=>{
+  await reset();
+  assert.deepEqual(await adapter.run(markerA,async s=>{await s.put("attempts",1);return {complete:false};}),{status:"recovery-required"});
+  assert.deepEqual(await adapter.run(markerB,async()=>assert.fail("recovery bypass")),{status:"recovery-required"});
+  const row=await withClient(runtime,async c=>(await c.query("SELECT attempts,recovery_marker FROM "+table)).rows[0]);
+  assert.deepEqual(row,{attempts:1,recovery_marker:markerA});
+  await reset();
+});
+test("server-side connection termination cannot clear durable recovery marker",async()=>{
+  await reset();
+  let runtimeClient,ready,release;
+  const started=new Promise(r=>ready=r),gate=new Promise(r=>release=r);
+  const observed=createPostgresSessionStore(()=>{runtimeClient=client();return runtimeClient;});
+  const operation=observed.run(markerA,async s=>{await s.put("attempts",1);ready();await gate;return {complete:true};});
+  const rejected=assert.rejects(operation);
+  await started;
+  try{
+    const killed=await withClient(adminRole,async c=>(await c.query("SELECT pg_terminate_backend($1) AS ok",[runtimeClient.processID])).rows[0].ok);
+    assert.equal(killed,true);
+  }finally{release();await rejected;}
+  assert.deepEqual(await adapter.run(markerB,async()=>assert.fail("unsafe retry")),{status:"recovery-required"});
+  const row=await withClient(runtime,async c=>(await c.query("SELECT attempts,recovery_marker FROM "+table)).rows[0]);
+  assert.deepEqual(row,{attempts:1,recovery_marker:markerA});
+  await reset();
+});
