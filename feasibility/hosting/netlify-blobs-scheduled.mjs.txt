@@ -1,0 +1,14 @@
+// CR-004 v1.1: provider-internal, finite synthetic test maintenance only.
+import {getDeployStore} from "@netlify/blobs";
+import {createMaintenance} from "./netlify-blobs-maintenance.mjs";
+export const config={schedule:"*/2 16,17 4 12 *"};
+const allowed=new Set(["denied","disabled","outside-window","absent","clean","active","recovery-required","revoked-clean","uncertain"]);
+export function createScheduled({maintain,report=outcome=>console.log("MAMOOR_BLOBS_MAINTENANCE",JSON.stringify({outcome}))}){
+ return async(_req,context)=>{
+  let outcome="uncertain";
+  try{const x=await maintain(context);if(allowed.has(x))outcome=x;}catch{}
+  report(outcome);
+  return new Response(null,{status:204,headers:{"Cache-Control":"no-store"}});
+ };
+}
+export default createScheduled({maintain:createMaintenance({readEnv:k=>globalThis.Netlify?.env?.get(k),open:opts=>getDeployStore(opts)})});
