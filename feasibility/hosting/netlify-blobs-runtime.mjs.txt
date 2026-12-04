@@ -1,0 +1,56 @@
+// CR-004 offline BFF composition candidate. No deployed entry point.
+// Existing admission semantics remain mandatory; the deploy-specific store
+// must be opened only by a trusted server-side provider binding.
+import {randomBytes} from "node:crypto";
+import {createBlobsSessionStore} from "./blobs-session-store.mjs";
+import {createNetlifySessionHandler} from "./netlify-session-handler.mjs";
+import {response,cookie,equal} from "./session-core.mjs";
+const SITE="06e3778e-2782-40e4-99c9-370686ad2b54";
+const ORIGIN="https://mamoor-feasibility.netlify.app";
+const AUTH_ORIGIN="https://nachwujhjnueykcvzeiu.supabase.co";
+const EMAIL="mamoor-feasibility-a@example.com";
+const HEX=/^[a-f0-9]{64}$/;
+const routes=new Map([["/login","POST"],["/protected","GET"],["/change","POST"],["/logout","POST"]]);
+const deny=status=>response(status,{ok:false});
+export function createBlobsRuntime({admission,publishableKey,open,transport=fetch,clock=Date.now,random=()=>randomBytes(32).toString("hex")}){
+  if(typeof admission!=="string"||!HEX.test(admission)||typeof publishableKey!=="string"||!/^sb_publishable_[A-Za-z0-9_-]{8,256}$/.test(publishableKey)||typeof open!=="function"||typeof transport!=="function")throw Error("invalid fixture configuration");
+  async function auth(path,method="GET",token,body){
+    const expected=new Map([["token?grant_type=password","POST"],["user","GET"],["logout?scope=global","POST"]]);
+    if(expected.get(path)!==method)throw new Error("invalid auth operation");
+    const headers={apikey:publishableKey,accept:"application/json"};
+    if(token)headers.authorization="Bearer "+token;
+    if(body)headers["content-type"]="application/json";
+    const r=await transport(AUTH_ORIGIN+"/auth/v1/"+path,{method,headers,redirect:"error",signal:AbortSignal.timeout(5000),...(body?{body:JSON.stringify(body)}:{})});
+    let data=null;
+    if(r.status!==204){
+      // Bound response memory, and reject ambiguous payloads.
+      const reader=r.body?.getReader();if(!reader)throw new Error("missing auth response");
+      let total=0;const chunks=[];
+      try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>65536){void reader.cancel().catch(()=>{});throw new Error("auth response too large");}chunks.push(value);}}
+      finally{reader.releaseLock();}
+      try{data=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new Error("invalid auth response");}
+    }
+    return {status:r.status,data};
+  }
+  const make=()=>createNetlifySessionHandler({origin:ORIGIN,email:EMAIL,admission,adapter:createBlobsSessionStore(open()),auth,clock,random});
+  return Object.freeze({
+    async handle(req,context){
+      try{
+        const u=new URL(req.url);
+        if(u.origin!==ORIGIN||u.search||!routes.has(u.pathname))return deny(404);
+        if(req.method!==routes.get(u.pathname))return deny(405);
+        const user=context?.user,expires=user?.expiresAt;
+        if(context?.site?.id!==SITE||context?.deploy?.context!=="production"||context?.deploy?.published!==true||typeof user?.id!=="string"||!user.id||!(expires instanceof Date)||!Number.isFinite(expires.getTime())||expires.getTime()<=clock())return deny(403);
+        if(u.pathname==="/login"){
+          if(req.headers.get("origin")!==ORIGIN||!equal(req.headers.get("x-fixture-admission"),admission))return deny(403);
+        }else{
+          if(!cookie(req))return deny(401);
+          if(u.pathname!=="/protected"&&req.headers.get("origin")!==ORIGIN)return deny(403);
+        }
+        return await make().handle(req);
+      }catch{return deny(503);}
+    },
+    // Internal integration point only; not a provider scheduler or HTTP route.
+    async expire(){try{return await make().expire();}catch{return deny(503);}}
+  });
+}
