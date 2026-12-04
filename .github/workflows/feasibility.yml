@@ -238,23 +238,26 @@ jobs:
           d="$(mktemp -d)"
           trap 'rm -rf "$d"' EXIT
           cp feasibility/reports/browserless-pdf-candidate.mjs.txt "$d/candidate.mjs"
+          cp feasibility/reports/browserless-pdf-candidate.package-lock.json.txt "$d/package-lock.json"
           cd "$d"
           printf '%s\n' '{"name":"mamoor-browserless-pdf-candidate","version":"0.0.0","private":true,"type":"module","dependencies":{"@react-pdf/renderer":"4.9.2","react":"19.2.3","@expo-google-fonts/tajawal":"0.4.1"}}' > package.json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo "a85bd15f2f78acb9e1a93fbaa54ddb1c026bcc701244b2195a5e4d05c03ca129  package-lock.json" | sha256sum -c -
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit
           sha256sum package-lock.json
-          echo MAMOOR_PUBLIC_BROWSERLESS_LOCK_BEGIN
-          cat package-lock.json
-          echo MAMOOR_PUBLIC_BROWSERLESS_LOCK_END
           echo MAMOOR_BROWSERLESS_PDF_PACKAGE_BYTES "$(du -sb node_modules | cut -f1)"
           node candidate.mjs
           test -s browserless-synthetic.pdf
-          if command -v pdfinfo >/dev/null; then pdfinfo browserless-synthetic.pdf; fi
-          if command -v pdffonts >/dev/null; then pdffonts browserless-synthetic.pdf; fi
-          if command -v pdftotext >/dev/null; then pdftotext -layout browserless-synthetic.pdf extracted.txt; cat extracted.txt; fi
-          test "$(stat -c%s browserless-synthetic.pdf)" -le 65536
-          echo MAMOOR_SYNTHETIC_PDF_BASE64_BEGIN
-          base64 -w 76 browserless-synthetic.pdf
-          echo MAMOOR_SYNTHETIC_PDF_BASE64_END
-          echo MAMOOR_BROWSERLESS_PDF_CANDIDATE_GENERATION_PASS
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          dpkg-query -W poppler-utils
+          pdfinfo browserless-synthetic.pdf
+          pdffonts browserless-synthetic.pdf
+          pdftotext -layout browserless-synthetic.pdf extracted.txt
+          cat extracted.txt
+          pdftoppm -f 1 -l 1 -scale-to 1200 -singlefile -png browserless-synthetic.pdf review
+          test "$(stat -c%s review.png)" -le 250000
+          echo MAMOOR_SYNTHETIC_PDF_PNG_BEGIN
+          base64 -w 76 review.png
+          echo MAMOOR_SYNTHETIC_PDF_PNG_END
+          echo MAMOOR_BROWSERLESS_PDF_VISUAL_EVIDENCE_READY
