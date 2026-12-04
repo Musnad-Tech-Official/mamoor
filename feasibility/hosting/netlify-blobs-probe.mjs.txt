@@ -21,10 +21,24 @@ export async function runProbe(blob){
  const m=marker(),session={id:marker(),csrf:marker(),uid:"synthetic-probe",token:"not-an-auth-token",expires:Date.now()+300000,active:true};
  let entered=0;
  const work=async s=>{entered++;await s.put("session",session);await s.setAlarm(session.expires);return {complete:true};};
- const results=await Promise.allSettled([a.run(m,work),createBlobsSessionStore(blob).run(marker(),work)]);
+ // Force both contenders to start from actual strong reads of the same empty state.
+ // This proves the provider CAS even if one invocation is much faster than the other.
+ const snapshots=await Promise.all([blob.getWithMetadata(STATE,strong),blob.getWithMetadata(STATE,strong)]);
+ assert.deepEqual(snapshots,[null,null]);
+ const contender=snapshot=>{
+  let first=true;
+  return createBlobsSessionStore({
+   async getWithMetadata(key,options){
+    if(first){first=false;assert.equal(key,STATE);assert.deepEqual(options,strong);return snapshot;}
+    return blob.getWithMetadata(key,options);
+   },
+   setJSON:(...args)=>blob.setJSON(...args)
+  });
+ };
+ const results=await Promise.allSettled([contender(snapshots[0]).run(m,work),contender(snapshots[1]).run(marker(),work)]);
  assert(results.every(x=>x.status==="fulfilled"));
  assert.equal(entered,1);assert.equal(results.filter(x=>x.value.status==="complete").length,1);
- assert(results.some(x=>["busy","recovery-required"].includes(x.value.status)));
+ assert.equal(results.filter(x=>x.value.status==="busy").length,1);
  assert.equal((await createBlobsSessionStore(blob).run(marker(),async s=>{assert.deepEqual(await s.get("session"),session);await s.delete("session");await s.deleteAlarm();return {complete:true};})).status,"complete");
  assert.equal((await a.run(marker(),async()=>({complete:false}))).status,"recovery-required");
  assert.equal((await createBlobsSessionStore(blob).run(marker(),()=>assert.fail("unexpected recovery bypass"))).status,"recovery-required");
