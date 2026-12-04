@@ -4,3 +4,5 @@ Reviewed package rehearsal: https://github.com/Musnad-Tech-Official/mamoor/actio
 Source revision: 3d1eaddb50020b8fabc9a4a12751b8dff456020f
 
 Fixed synthetic data only. The temporary report handler is restricted to the already protected test site, published deploy, and authenticated team context. No database or Auth credentials are involved. The session function remains disabled without configuration. Offline checks do not constitute hosted report evidence; actual invocation and resource measurements are required before acceptance. Not a production release.
+
+Cached-build regression correction: https://github.com/Musnad-Tech-Official/mamoor/actions/runs/47262070618 . All four jobs succeeded, stale generated output removed, both isolated function packages and web export verified. Reviewed source a9755fce35225c345bdbfd981b602b92444c9d69. No runtime credentials or access changes.
