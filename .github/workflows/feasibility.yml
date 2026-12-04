@@ -211,6 +211,8 @@ jobs:
           "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -c 'ALTER ROLE mamoor_feasibility_session_runtime LOGIN;'
           cp feasibility/hosting/postgres-session-store.mjs.txt "$d/postgres-session-store.mjs"
           cp feasibility/hosting/postgres-session-store.integration.test.mjs.txt "$d/postgres-session-store.integration.test.mjs"
+          cp feasibility/hosting/session-core.mjs.txt "$d/session-core.mjs"
+          cp feasibility/hosting/netlify-session-handler.mjs.txt "$d/netlify-session-handler.mjs"
           cp feasibility/hosting/netlify-runtime.package-lock.json.txt "$d/package-lock.json"
           cd "$d"
           printf '%s\n' '{"name":"mamoor-runtime-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"pg":"8.23.1"}}' > package.json
