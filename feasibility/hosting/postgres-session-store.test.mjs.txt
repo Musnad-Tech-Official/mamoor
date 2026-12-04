@@ -110,6 +110,6 @@ test("stale store reference cannot issue queries after completion",async()=>{
 test("marker write failure never starts operation and closes connection",async()=>{
   const f=fake();
   const adapter=createPostgresSessionStore(()=>{const c=f.make();c.failWrite=true;return c;});
-  await assert.rejects(adapter.run(a,async()=>assert.fail("operation ran")),/marker write failed/);
+  await assert.rejects(adapter.run(a,async()=>assert.fail("operation ran")),/^fake marker write failure$/);
   assert.equal(f.closed(),1);assert.equal(f.row.recovery_marker,null);
 });
