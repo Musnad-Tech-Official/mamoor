@@ -6,7 +6,8 @@ import {performance} from "node:perf_hooks";
 const ORIGIN="https://mamoor-feasibility.netlify.app";
 const SITE="06e3778e-2782-40e4-99c9-370686ad2b54";
 const PATH="/feasibility/report.xlsx";
-export const config={path:PATH};
+// Netlify extracts route metadata from the literal export at build time.
+export const config={path:["/feasibility/report.xlsx"]};
 const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
 const deny=status=>new Response(JSON.stringify({ok:false}),{status,headers:{...headers,"Content-Type":"application/json; charset=utf-8"}});
 const records=[
