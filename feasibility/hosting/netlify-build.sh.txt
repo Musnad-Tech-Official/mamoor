@@ -71,7 +71,7 @@ cp "$out/session/package.json" "$out/session-expiry/package.json"
   npm ci --ignore-scripts --no-audit --no-fund
   npm audit
   node --check index.mjs
-  grep -Fx 'export const config={schedule:"*/2 16,17 4 12 *"};' index.mjs
+  grep -Fx 'export const config={schedule:"*/3 17-19 4 12 *"};' index.mjs
   sed 's|"./netlify-blobs-scheduled.mjs"|"./index.mjs"|' "$root/$src/netlify-blobs-scheduled.test.mjs.txt" > rehearsal.test.mjs
   cp "$root/$src/netlify-blobs-maintenance.test.mjs.txt" maintenance.test.mjs
   node --test rehearsal.test.mjs maintenance.test.mjs
