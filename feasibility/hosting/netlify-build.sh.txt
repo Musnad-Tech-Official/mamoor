@@ -32,11 +32,28 @@ printf '%s\n' '{"name":"mamoor-runtime-offline","version":"0.0.0","private":true
   node --test entry.test.mjs
   rm entry.test.mjs
 )
+# Isolate the report dependency graph from the session function.
+reports=feasibility/reports
+mkdir "$out/xlsx"
+cp "$reports/netlify-xlsx.mjs.txt" "$out/xlsx/index.mjs"
+cp "$reports/netlify-xlsx.package-lock.json.txt" "$out/xlsx/package-lock.json"
+printf '%s\n' '{"name":"mamoor-netlify-xlsx-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"exceljs":"4.4.0"},"overrides":{"uuid":"11.1.1"}}' > "$out/xlsx/package.json"
+(
+  cd "$out/xlsx"
+  echo "f079b55d4a51d7be23bc12dca5803740c2ca9f0652564d64b50e7e51d0e8a433  package-lock.json" | sha256sum -c -
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm audit
+  node --check index.mjs
+  sed 's|"./netlify-xlsx.mjs"|"./index.mjs"|' "$root/$reports/netlify-xlsx.test.mjs.txt" > rehearsal.test.mjs
+  node --test rehearsal.test.mjs
+  rm rehearsal.test.mjs
+)
+echo MAMOOR_NETLIFY_XLSX_PACKAGE_PASS
 test ! -e apps/universal/dist
 pnpm --filter @mamoor/universal exec expo export --platform web
 test -s apps/universal/dist/index.html
 test -n "$(find apps/universal/dist/_expo/static/js/web -type f -name '*.js' -size +0c -print -quit)"
-test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
+test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'netlify-xlsx.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
 printf '%s\n' '/* /index.html 200' > apps/universal/dist/_redirects
 git diff --exit-code -- pnpm-lock.yaml
 echo MAMOOR_NETLIFY_PACKAGE_REHEARSAL_PASS
