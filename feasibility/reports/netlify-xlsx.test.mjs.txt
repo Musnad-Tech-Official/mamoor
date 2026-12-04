@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import ExcelJS from "exceljs";
+import {createReportHandler,generateWorkbook,config} from "./netlify-xlsx.mjs";
+const url="https://mamoor-feasibility.netlify.app/feasibility/report.xlsx";
+const context={site:{id:"06e3778e-2782-40e4-99c9-370686ad2b54"},deploy:{context:"production",published:true},user:{id:"synthetic",expiresAt:new Date(2000)}};
+test("fixed synthetic workbook roundtrips typed cells and safe text",async()=>{
+ const {bytes,metrics}=await generateWorkbook();
+ assert.equal(bytes.subarray(0,2).toString(),"PK");
+ assert.equal(metrics.typedRecords,2);assert.equal(metrics.safeTextCases,5);assert.equal(metrics.rtl,true);
+ assert.ok(metrics.bytes<=128*1024);assert.ok(metrics.wallMs>=0);assert.ok(metrics.nodeRssBytes>0);
+ console.log("MAMOOR_NETLIFY_XLSX_OFFLINE",JSON.stringify(metrics));
+});
+test("unauthenticated, expired or foreign deploy never generates report",async()=>{
+ let count=0;
+ const f=createReportHandler({clock:()=>1000,generate:async()=>{count++;throw Error("unexpected");}});
+ for(const bad of [undefined,{}, {...context,user:undefined},{...context,user:{id:"synthetic",expiresAt:new Date(500)}},{...context,site:{id:"other"}},{...context,deploy:{context:"deploy-preview",published:true}},{...context,deploy:{context:"production",published:false}}]){
+   assert.equal((await f(new Request(url),bad)).status,403);
+ }
+ assert.equal(count,0);
+});
+test("wrong URL, query or method rejected before generation",async()=>{
+ const f=createReportHandler({clock:()=>1000,generate:async()=>assert.fail("unexpected")});
+ assert.equal((await f(new Request(url+"?rows=999"),context)).status,404);
+ assert.equal((await f(new Request(url.replace("https:","http:")),context)).status,404);
+ assert.equal((await f(new Request(url,{method:"POST"}),context)).status,405);
+ assert.equal(config.path,"/feasibility/report.xlsx");
+});
+test("valid trusted context produces actual XLSX attachment",async()=>{
+ let metrics;
+ const f=createReportHandler({clock:()=>1000,report:m=>{metrics=m}});
+ const r=await f(new Request(url),context);
+ assert.equal(r.status,200);assert.equal(r.headers.get("cache-control"),"no-store");assert.match(r.headers.get("content-disposition"),/attachment/);
+ const bytes=Buffer.from(await r.arrayBuffer());assert.equal(bytes.length,metrics.bytes);
+ const workbook=new ExcelJS.Workbook();await workbook.xlsx.load(bytes);
+ assert.equal(workbook.getWorksheet("تقرير تجريبي").getCell("B2").value,18);
+});
+test("generation failure returns generic error without diagnostic disclosure",async()=>{
+ const f=createReportHandler({clock:()=>1000,generate:async()=>{throw Error("synthetic diagnostic");}});
+ const r=await f(new Request(url),context);assert.equal(r.status,503);assert.deepEqual(await r.json(),{ok:false});
+});
