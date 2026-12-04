@@ -24,7 +24,7 @@ test("wrong URL, query or method rejected before generation",async()=>{
  assert.equal((await f(new Request(url+"?rows=999"),context)).status,404);
  assert.equal((await f(new Request(url.replace("https:","http:")),context)).status,404);
  assert.equal((await f(new Request(url,{method:"POST"}),context)).status,405);
- assert.equal(config.path,"/feasibility/report.xlsx");
+ assert.deepEqual(config.path,["/feasibility/report.xlsx"]);
 });
 test("valid trusted context produces actual XLSX attachment",async()=>{
  let metrics;
