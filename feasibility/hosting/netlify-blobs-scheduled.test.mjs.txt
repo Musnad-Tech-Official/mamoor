@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import handler,{createScheduled,config} from "./netlify-blobs-scheduled.mjs";
-test("only finite calendar schedule; no HTTP path",()=>assert.deepEqual(config,{schedule:"*/2 16,17 4 12 *"}));
+test("only finite calendar schedule; no HTTP path",()=>assert.deepEqual(config,{schedule:"*/3 17-19 4 12 *"}));
 test("provider context passed through, only allowed sanitized outcome reported",async()=>{
  const c={site:{id:"test"}},out=[];const f=createScheduled({maintain:async x=>{assert.equal(x,c);return "revoked-clean";},report:x=>out.push(x)});
  const r=await f(null,c);assert.equal(r.status,204);assert.deepEqual(out,["revoked-clean"]);assert.equal(await r.text(),"");
