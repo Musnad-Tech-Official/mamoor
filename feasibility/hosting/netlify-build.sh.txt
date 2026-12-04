@@ -71,11 +71,29 @@ printf '%s\n' '{"name":"mamoor-netlify-xlsx-offline","version":"0.0.0","private"
   rm rehearsal.test.mjs
 )
 echo MAMOOR_NETLIFY_XLSX_PACKAGE_PASS
+# Independent browserless PDF candidate (no native browser binary).
+mkdir "$out/pdf"
+cp "$reports/netlify-browserless-pdf.mjs.txt" "$out/pdf/index.mjs"
+cp "$reports/browserless-pdf-candidate.package-lock.json.txt" "$out/pdf/package-lock.json"
+printf '%s\n' '{"name":"mamoor-browserless-pdf-candidate","version":"0.0.0","private":true,"type":"module","dependencies":{"@react-pdf/renderer":"4.9.2","react":"19.2.3","@expo-google-fonts/tajawal":"0.4.1"}}' > "$out/pdf/package.json"
+(
+  cd "$out/pdf"
+  echo "a85bd15f2f78acb9e1a93fbaa54ddb1c026bcc701244b2195a5e4d05c03ca129  package-lock.json" | sha256sum -c -
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm audit
+  node --input-type=module -e 'import {createRequire} from "node:module";import {dirname,join} from "node:path";import {readFileSync,writeFileSync} from "node:fs";import assert from "node:assert/strict";const require=createRequire(import.meta.url);const dir=dirname(require.resolve("@expo-google-fonts/tajawal/package.json"));const bytes=readFileSync(join(dir,"400Regular/Tajawal_400Regular.ttf"));assert.equal(bytes.length,56088);writeFileSync("font-data.mjs","export default "+JSON.stringify("data:font/ttf;base64,"+bytes.toString("base64"))+";\n");console.log("MAMOOR_PDF_FONT_EMBEDDED",bytes.length);'
+  node --check index.mjs
+  grep -Fx 'export const config={path:["/feasibility/report.pdf"]};' index.mjs
+  sed 's|"./netlify-browserless-pdf.mjs"|"./index.mjs"|' "$root/$reports/netlify-browserless-pdf.test.mjs.txt" > rehearsal.test.mjs
+  node --test rehearsal.test.mjs
+  rm rehearsal.test.mjs browserless-package-probe.pdf
+)
+echo MAMOOR_NETLIFY_BROWSERLESS_PDF_PACKAGE_PASS
 clean_generated_output apps/universal/dist
 pnpm --filter @mamoor/universal exec expo export --platform web
 test -s apps/universal/dist/index.html
 test -n "$(find apps/universal/dist/_expo/static/js/web -type f -name '*.js' -size +0c -print -quit)"
-test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'netlify-xlsx.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
+test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'netlify-xlsx.mjs' -o -name 'font-data.mjs' -o -name 'browserless-package-probe.pdf' -o -name 'netlify-browserless-pdf.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
 printf '%s\n' '/* /index.html 200' > apps/universal/dist/_redirects
 git diff --exit-code -- pnpm-lock.yaml
 echo MAMOOR_NETLIFY_PACKAGE_REHEARSAL_PASS
