@@ -65,6 +65,7 @@ printf '%s\n' '{"name":"mamoor-netlify-xlsx-offline","version":"0.0.0","private"
   npm ci --ignore-scripts --no-audit --no-fund
   npm audit
   node --check index.mjs
+  grep -Fx 'export const config={path:["/feasibility/report.xlsx"]};' index.mjs
   sed 's|"./netlify-xlsx.mjs"|"./index.mjs"|' "$root/$reports/netlify-xlsx.test.mjs.txt" > rehearsal.test.mjs
   node --test rehearsal.test.mjs
   rm rehearsal.test.mjs
