@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import handler,{createEntry,config} from "./netlify-blobs-entry.mjs";
+const origin="https://mamoor-feasibility.netlify.app",now=1796398500000,raw="b".repeat(64);
+const ctx={site:{id:"06e3778e-2782-40e4-99c9-370686ad2b54"},deploy:{context:"production",published:true},user:{id:"synthetic-owner",expiresAt:new Date(now+1800000)}};
+const good={MAMOOR_BLOBS_ADMISSION_DIGEST:createHash("sha256").update(Buffer.from(raw,"hex")).digest("hex"),MAMOOR_BLOBS_PUBLIC_KEY:"sb_publishable_synthetic_fixture",MAMOOR_BLOBS_LOGIN_DEADLINE:String(now+600000)};
+const req=()=>new Request(origin+"/login",{method:"POST",headers:{origin,"content-type":"application/json","x-fixture-admission":raw},body:JSON.stringify({email:"mamoor-feasibility-a@example.com",password:"offline-only"})});
+test("default entry and exact routes remain fail closed",async()=>{
+ assert.deepEqual(config.path,["/login","/protected","/change","/logout"]);
+ const r=await handler(req(),ctx);assert.equal(r.status,503);assert.equal(r.headers.get("cache-control"),"no-store");
+});
+test("missing, malformed or legacy secret configuration refuses all work",async()=>{
+ for(const changes of [{MAMOOR_BLOBS_ADMISSION_DIGEST:undefined},{MAMOOR_BLOBS_PUBLIC_KEY:"sb_secret_never_allowed"},{MAMOOR_BLOBS_LOGIN_DEADLINE:"1"},{MAMOOR_BLOBS_LOGIN_DEADLINE:String(now+1800001)},{FIXTURE_ADMISSION:"synthetic"},{DB_PASSWORD:"synthetic"},{MAMOOR_FIXTURE_ENABLED:"true"}]){
+  const env={...good,...changes},f=createEntry({readEnv:k=>env[k],clock:()=>now,open:()=>assert.fail("opened"),transport:()=>assert.fail("network")});
+  const r=await f(req(),ctx);assert.equal(r.status,503);assert.equal(r.headers.has("set-cookie"),false);
+ }
+});
+test("valid configuration cannot open store without trusted context",async()=>{
+ const f=createEntry({readEnv:k=>good[k],clock:()=>now,open:()=>assert.fail("opened"),transport:()=>assert.fail("network")});
+ assert.equal((await f(req(),undefined)).status,403);assert.equal((await f(req(),{...ctx,deploy:{context:"production",published:false}})).status,403);
+ assert.equal((await f(new Request(origin+"/protected"),ctx)).status,401);
+});
+test("valid fixed synthetic admission opens only deploy-specific session namespace",async()=>{
+ let opens=0;const f=createEntry({readEnv:k=>good[k],clock:()=>now,open:o=>{opens++;assert.deepEqual(o,{name:"mamoor-cr004-session",consistency:"strong"});return {async getWithMetadata(){return null;},async setJSON(){return {modified:false};}};},transport:()=>assert.fail("network on blocked reservation")});
+ assert.equal((await f(req(),ctx)).status,503);assert.equal(opens,1);
+});
