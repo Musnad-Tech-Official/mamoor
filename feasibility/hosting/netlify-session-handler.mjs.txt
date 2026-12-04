@@ -1,14 +1,26 @@
 // CR-003: offline integration boundary for Netlify's Request/Response API.
 // Runtime binding, credentials, real provider behavior and recovery are not verified.
+import {createHash,timingSafeEqual} from "node:crypto";
 import {createSessionPolicy, response, equal, cookie} from "./session-core.mjs";
 const HEX=/^[a-f0-9]{64}$/;
 const routes=new Map([["/login","POST"],["/protected","GET"],["/change","POST"],["/logout","POST"]]);
 const deny=status=>response(status,{ok:false});
-export function createNetlifySessionHandler({origin,email,admission,adapter,auth,clock,random}) {
+// A digest is a verifier, never a bearer value. Exact 256-bit hex format only.
+export function createAdmissionVerifier({admission,admissionDigest}){
+  if(admissionDigest!==undefined){
+    if(admission!==undefined||typeof admissionDigest!=="string"||!HEX.test(admissionDigest))throw Error("invalid admission configuration");
+    const expected=Buffer.from(admissionDigest,"hex");
+    return value=>typeof value==="string"&&HEX.test(value)&&timingSafeEqual(createHash("sha256").update(Buffer.from(value,"hex")).digest(),expected);
+  }
+  if(typeof admission!=="string"||!HEX.test(admission))throw Error("invalid admission configuration");
+  return value=>equal(value,admission);
+}
+export function createNetlifySessionHandler({origin,email,admission,admissionDigest,adapter,auth,clock,random}) {
   const parsed=new URL(origin);
-  if(parsed.protocol!=="https:"||parsed.origin!==origin||!email||typeof admission!=="string"||!HEX.test(admission))
+  if(parsed.protocol!=="https:"||parsed.origin!==origin||!email)
     throw new Error("invalid fixture configuration");
-  const admit=req=>equal(req.headers.get("x-fixture-admission"),admission);
+  const verify=createAdmissionVerifier({admission,admissionDigest});
+  const admit=req=>verify(req.headers.get("x-fixture-admission"));
   async function execute(work) {
     let uncertain=false;
     const observedAuth=async(path,...args)=>{
