@@ -176,3 +176,46 @@ jobs:
           test -s synthetic.pdf
           if command -v pdfinfo >/dev/null; then pdfinfo synthetic.pdf; fi
           echo MAMOOR_NETLIFY_PDF_OFFLINE_PASS
+
+  offline-postgres-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Exercise isolated local PostgreSQL fixture and real driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d /tmp/mamoor-pg.XXXXXXXX)"
+          chmod 700 "$d"
+          pg_bin="$(pg_config --bindir)"
+          test -x "$pg_bin/initdb"
+          cleanup() {
+            "$pg_bin/pg_ctl" -D "$d/data" -m immediate -w stop >/dev/null 2>&1 || true
+            rm -rf -- "$d"
+          }
+          trap cleanup EXIT
+          mkdir -m 700 "$d/socket"
+          "$pg_bin/initdb" -D "$d/data" --auth-local=trust --auth-host=reject --no-locale
+          "$pg_bin/pg_ctl" -D "$d/data" -l "$d/postgres.log" -o "-c listen_addresses='' -c unix_socket_directories='$d/socket' -c unix_socket_permissions=0700 -c port=55432" -w start
+          export PGHOST="$d/socket" PGPORT=55432 PGDATABASE=postgres MAMOOR_TEST_ADMIN="$(id -un)"
+          unset PGUSER PGPASSWORD PGSERVICE PGSERVICEFILE PGOPTIONS
+          "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE anon LOGIN; CREATE ROLE authenticated LOGIN; CREATE ROLE service_role LOGIN; CREATE TABLE public.synthetic_forbidden (id int); REVOKE ALL ON public.synthetic_forbidden FROM PUBLIC;'
+          "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -f feasibility/hosting/postgres-session-fixture.sql.txt
+          "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -c 'ALTER ROLE mamoor_feasibility_session_runtime LOGIN;'
+          cp feasibility/hosting/postgres-session-store.mjs.txt "$d/postgres-session-store.mjs"
+          cp feasibility/hosting/postgres-session-store.integration.test.mjs.txt "$d/postgres-session-store.integration.test.mjs"
+          cp feasibility/hosting/netlify-runtime.package-lock.json.txt "$d/package-lock.json"
+          cd "$d"
+          printf '%s\n' '{"name":"mamoor-runtime-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"pg":"8.23.1"}}' > package.json
+          echo "8bfc2f99e66aef0ae80d4331b524fe4b6ca158fe8dc1f27064d1bf457426b65f  package-lock.json" | sha256sum -c -
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit
+          node --test --test-timeout=20000 postgres-session-store.integration.test.mjs
+          echo MAMOOR_LOCAL_POSTGRES_INTEGRATION_PASS
