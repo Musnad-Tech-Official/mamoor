@@ -1,0 +1,62 @@
+// CR-003: fixed synthetic XLSX report only, never an application authorization path.
+import ExcelJS from "exceljs";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {performance} from "node:perf_hooks";
+const ORIGIN="https://mamoor-feasibility.netlify.app";
+const SITE="06e3778e-2782-40e4-99c9-370686ad2b54";
+const PATH="/feasibility/report.xlsx";
+export const config={path:PATH};
+const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
+const deny=status=>new Response(JSON.stringify({ok:false}),{status,headers:{...headers,"Content-Type":"application/json; charset=utf-8"}});
+const records=[
+ {name:"طالب تجريبي ١",score:18,date:new Date("2026-11-01T00:00:00.000Z"),note:"حضور مكتمل"},
+ {name:"طالب تجريبي ٢",score:12.5,date:new Date("2026-11-02T00:00:00.000Z"),note:"Mamoor 2026 — مراجعة"}
+];
+const strings=["=1+1","+2+2","-3+3","@SUM(1,1)","\t=1+1"];
+export async function generateWorkbook(){
+ const start=performance.now();
+ const workbook=new ExcelJS.Workbook();
+ const sheet=workbook.addWorksheet("تقرير تجريبي",{views:[{rightToLeft:true,state:"frozen",ySplit:1}]});
+ sheet.columns=[
+ {header:"الطالب",key:"name",width:25},{header:"الدرجة",key:"score",width:14},
+ {header:"التاريخ",key:"date",width:18,style:{numFmt:"yyyy-mm-dd"}},{header:"ملاحظة",key:"note",width:35}
+ ];
+ sheet.getRow(1).font={bold:true,color:{argb:"FFFFFCF5"}};
+ sheet.getRow(1).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF153F32"}};
+ records.forEach(row=>sheet.addRow(row));
+ strings.forEach((v,i)=>{sheet.getCell("D"+(5+i)).value=v;});
+ const bytes=Buffer.from(await workbook.xlsx.writeBuffer());
+ assert(bytes.length>0&&bytes.length<=128*1024);
+ const reopened=new ExcelJS.Workbook();
+ await reopened.xlsx.load(bytes);
+ const result=reopened.getWorksheet("تقرير تجريبي");
+ assert.equal(result.views[0].rightToLeft,true);
+ for(const [i,row] of records.entries()){
+   const n=i+2;
+   assert.equal(result.getCell("A"+n).value,row.name);
+   assert.equal(result.getCell("B"+n).value,row.score);
+   assert.equal(result.getCell("B"+n).type,ExcelJS.ValueType.Number);
+   assert.equal(result.getCell("C"+n).type,ExcelJS.ValueType.Date);
+   assert.equal(result.getCell("C"+n).value.toISOString(),row.date.toISOString());
+   assert.equal(result.getCell("D"+n).value,row.note);
+ }
+ strings.forEach((v,i)=>{const cell=result.getCell("D"+(5+i));assert.equal(cell.type,ExcelJS.ValueType.String);assert.equal(cell.value,v);assert.equal(cell.formula,undefined);});
+ const metrics={bytes:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),wallMs:Math.ceil(performance.now()-start),nodeRssBytes:process.memoryUsage().rss,typedRecords:2,safeTextCases:5,rtl:true};
+ return {bytes,metrics};
+}
+export function createReportHandler({generate=generateWorkbook,clock=Date.now,report=()=>{}}={}){
+ return async(req,context)=>{
+   const u=new URL(req.url);
+   if(u.origin!==ORIGIN||u.pathname!==PATH||u.search)return deny(404);
+   if(req.method!=="GET")return deny(405);
+   const user=context?.user,expires=user?.expiresAt;
+   if(context?.site?.id!==SITE||context?.deploy?.context!=="production"||context?.deploy?.published!==true||typeof user?.id!=="string"||!user.id||!(expires instanceof Date)||!Number.isFinite(expires.getTime())||expires.getTime()<=clock())return deny(403);
+   try{
+     const {bytes,metrics}=await generate();
+     report(metrics);
+     return new Response(bytes,{status:200,headers:{...headers,"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":'attachment; filename="mamoor-synthetic.xlsx"'}});
+   }catch{return deny(503);}
+ };
+}
+export default createReportHandler({report:metrics=>console.log("MAMOOR_HOSTED_XLSX",JSON.stringify(metrics))});
