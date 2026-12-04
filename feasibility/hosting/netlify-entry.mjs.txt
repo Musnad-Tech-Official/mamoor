@@ -1,0 +1,16 @@
+// Temporary CR-003 deployment entry. Disabled unless explicitly configured.
+import pg from "pg";
+import {createRuntime} from "./lib/netlify-runtime.mjs";
+import {response} from "./lib/session-core.mjs";
+export const config={path:["/login","/protected","/change","/logout"]};
+const keys=["DB_HOST","DB_USER","DB_PASSWORD","DB_CA","FIXTURE_ORIGIN","FIXTURE_ADMISSION","SUPABASE_PUBLISHABLE_KEY"];
+export function createEntry(readEnv,Client=pg.Client){
+  return async function handler(req){
+    try{
+      if(readEnv("MAMOOR_FIXTURE_ENABLED")!=="true")return response(503,{ok:false});
+      const env=Object.fromEntries(keys.map(k=>[k,readEnv(k)]));
+      return await createRuntime({env,Client}).handle(req);
+    }catch{return response(503,{ok:false});}
+  };
+}
+export default createEntry(key=>globalThis.Netlify?.env?.get(key));
