@@ -43,16 +43,14 @@ jobs:
           echo MAMOOR_NETLIFY_HANDLER_OFFLINE_PASS
           cp feasibility/hosting/netlify-runtime.mjs.txt "$d/netlify-runtime.mjs"
           cp feasibility/hosting/netlify-runtime.test.mjs.txt "$d/netlify-runtime.test.mjs"
+          cp feasibility/hosting/netlify-runtime.package-lock.json.txt "$d/package-lock.json"
           cd "$d"
           printf '%s\n' '{"name":"mamoor-runtime-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"pg":"8.23.1"}}' > package.json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo "8bfc2f99e66aef0ae80d4331b524fe4b6ca158fe8dc1f27064d1bf457426b65f  package-lock.json" | sha256sum -c -
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit
           sha256sum package-lock.json
           npm ls pg
-          echo MAMOOR_PUBLIC_PG_LOCK_BEGIN
-          cat package-lock.json
-          echo MAMOOR_PUBLIC_PG_LOCK_END
           node --test netlify-runtime.test.mjs
           echo MAMOOR_NETLIFY_RUNTIME_OFFLINE_PASS
   offline-report-simulation:
