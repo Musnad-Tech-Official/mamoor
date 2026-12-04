@@ -41,6 +41,17 @@ jobs:
           cp feasibility/hosting/netlify-session-handler.test.mjs.txt "$d/netlify-session-handler.test.mjs"
           node --test "$d/netlify-session-handler.test.mjs"
           echo MAMOOR_NETLIFY_HANDLER_OFFLINE_PASS
+          cp feasibility/hosting/netlify-runtime.mjs.txt "$d/netlify-runtime.mjs"
+          cp feasibility/hosting/netlify-runtime.test.mjs.txt "$d/netlify-runtime.test.mjs"
+          cd "$d"
+          printf '%s\n' '{"name":"mamoor-runtime-offline","version":"0.0.0","private":true,"type":"module","dependencies":{"pg":"8.23.1"}}' > package.json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit
+          sha256sum package-lock.json
+          npm ls pg
+          node --test netlify-runtime.test.mjs
+          echo MAMOOR_NETLIFY_RUNTIME_OFFLINE_PASS
   offline-report-simulation:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
