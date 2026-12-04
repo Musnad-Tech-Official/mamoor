@@ -89,11 +89,29 @@ printf '%s\n' '{"name":"mamoor-browserless-pdf-candidate","version":"0.0.0","pri
   rm rehearsal.test.mjs browserless-package-probe.pdf
 )
 echo MAMOOR_NETLIFY_BROWSERLESS_PDF_PACKAGE_PASS
+# CR-004: independent protected synthetic storage probe. No Auth or DB credentials.
+mkdir "$out/blobs-check"
+cp "$src/netlify-blobs-probe.mjs.txt" "$out/blobs-check/index.mjs"
+cp "$src/blobs-session-store.mjs.txt" "$out/blobs-check/blobs-session-store.mjs"
+cp "$src/netlify-blobs-probe.package-lock.json.txt" "$out/blobs-check/package-lock.json"
+printf '%s\n' '{"name":"mamoor-netlify-blobs-probe","version":"0.0.0","private":true,"type":"module","dependencies":{"@netlify/blobs":"11.1.12"}}' > "$out/blobs-check/package.json"
+(
+  cd "$out/blobs-check"
+  echo "fafcd6b09e953e873f5754dc33e775b873dcb22acff4df879f1a85c3c4ab2daa  package-lock.json" | sha256sum -c -
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm audit
+  node --check index.mjs
+  grep -Fx 'export const config={path:["/feasibility/blobs-check"]};' index.mjs
+  sed 's|"./netlify-blobs-probe.mjs"|"./index.mjs"|' "$root/$src/netlify-blobs-probe.test.mjs.txt" > rehearsal.test.mjs
+  node --test rehearsal.test.mjs
+  rm rehearsal.test.mjs
+)
+echo MAMOOR_NETLIFY_BLOBS_PACKAGE_PASS
 clean_generated_output apps/universal/dist
 pnpm --filter @mamoor/universal exec expo export --platform web
 test -s apps/universal/dist/index.html
 test -n "$(find apps/universal/dist/_expo/static/js/web -type f -name '*.js' -size +0c -print -quit)"
-test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'netlify-xlsx.mjs' -o -name 'font-data.mjs' -o -name 'browserless-package-probe.pdf' -o -name 'netlify-browserless-pdf.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
+test -z "$(find apps/universal/dist -type f \( -name 'session.mjs' -o -name 'netlify-runtime.mjs' -o -name 'blobs-session-store.mjs' -o -name 'netlify-blobs-probe.mjs' -o -name 'netlify-xlsx.mjs' -o -name 'font-data.mjs' -o -name 'browserless-package-probe.pdf' -o -name 'netlify-browserless-pdf.mjs' -o -name 'package-lock.json' -o -name '*.pem' \) -print -quit)"
 printf '%s\n' '/* /index.html 200' > apps/universal/dist/_redirects
 git diff --exit-code -- pnpm-lock.yaml
 echo MAMOOR_NETLIFY_PACKAGE_REHEARSAL_PASS
