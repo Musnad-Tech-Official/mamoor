@@ -1,0 +1,3 @@
+# CR-004 v1.1 — unconfigured session test readiness
+
+Reviewed head 17426de03a79243b9aca26e267d336b4ca94a91b. CI https://github.com/Musnad-Tech-Official/mamoor/actions/runs/47369826803 all eight jobs successful, staged BFF 10/10 and protected owner test page 4/4; maintenance run 47369270874 6/6. This is a preparatory deployment only: no runtime admission configuration, no live authentication, no active schedule, and no change to SSO. The owner may generate a nonsecret digest in the browser; actual session checks remain prohibited until the configured deployment and build pause are verified.
