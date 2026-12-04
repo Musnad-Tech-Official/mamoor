@@ -1,0 +1,130 @@
+// TASK-029 / CR-003: OFFLINE model only. No database, host, credentials or network.
+// A durable marker must survive loss of the connection that held the lock.
+// The real PostgreSQL adapter and crash recovery procedure remain unverified.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+async function guardedOperation(connection, id, operation) {
+  if (!id) throw new Error("missing operation identity");
+  if (!await connection.tryLock()) return { status: "busy" };
+  try {
+    if (await connection.readMarker() !== null) return { status: "recovery-required" };
+    await connection.writeMarker(id);
+    // Unknown outcomes must never erase the marker. The operation must
+    // explicitly certify completion; an ambiguous return remains blocked.
+    const outcome = await operation();
+    if (outcome?.complete !== true) return { status: "recovery-required" };
+    if (!await connection.clearMarker(id)) throw new Error("marker mismatch");
+    return { status: "complete" };
+  } finally {
+    await connection.close();
+  }
+}
+
+function fakeDatabase() {
+  let owner = null, marker = null;
+  return {
+    marker: () => marker,
+    connect({ failWrite = false, failClear = false } = {}) {
+      const identity = Symbol();
+      let closed = false;
+      const check = () => {
+        if (closed || owner !== identity) throw new Error("connection lost");
+      };
+      const close = async () => {
+        closed = true;
+        if (owner === identity) owner = null;
+      };
+      return {
+        async tryLock() {
+          if (closed) throw new Error("connection closed");
+          if (owner !== null) return false;
+          owner = identity;
+          return true;
+        },
+        async readMarker() { check(); return marker; },
+        async writeMarker(id) {
+          check();
+          if (failWrite) throw new Error("marker write failed");
+          if (marker !== null) throw new Error("already marked");
+          marker = id;
+        },
+        async clearMarker(id) {
+          check();
+          if (failClear) throw new Error("marker clear failed");
+          if (marker !== id) return false;
+          marker = null;
+          return true;
+        },
+        close,
+        disconnect: close
+      };
+    }
+  };
+}
+
+test("successful operation clears its durable marker and releases the lock", async () => {
+  const db = fakeDatabase();
+  const result = await guardedOperation(db.connect(), "one", async () => {
+    assert.equal(db.marker(), "one");
+    return { complete: true };
+  });
+  assert.equal(result.status, "complete");
+  assert.equal(db.marker(), null);
+  assert.equal((await guardedOperation(db.connect(), "two", async () => ({ complete: true }))).status, "complete");
+});
+
+test("concurrent connection cannot start a second operation", async () => {
+  const db = fakeDatabase();
+  let release, entered;
+  const wait = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { entered = resolve; });
+  const first = guardedOperation(db.connect(), "one", async () => {
+    entered();
+    await wait;
+    return { complete: true };
+  });
+  await ready;
+  try {
+    const second = await guardedOperation(db.connect(), "two", async () => assert.fail("second operation ran"));
+    assert.equal(second.status, "busy");
+    assert.equal(db.marker(), "one");
+  } finally { release(); }
+  assert.equal((await first).status, "complete");
+});
+
+test("connection loss after marker write blocks later operation", async () => {
+  const db = fakeDatabase(), conn = db.connect();
+  await assert.rejects(guardedOperation(conn, "one", async () => {
+    await conn.disconnect();
+    return { complete: true };
+  }), /connection lost/);
+  assert.equal(db.marker(), "one");
+  assert.equal((await guardedOperation(db.connect(), "two", async () => assert.fail("unsafe retry"))).status, "recovery-required");
+});
+
+test("upstream exception leaves recovery marker", async () => {
+  const db = fakeDatabase();
+  await assert.rejects(guardedOperation(db.connect(), "one", async () => { throw new Error("unknown outcome"); }), /unknown outcome/);
+  assert.equal(db.marker(), "one");
+  assert.equal((await guardedOperation(db.connect(), "two", async () => assert.fail("unsafe retry"))).status, "recovery-required");
+});
+
+test("ambiguous return cannot be mistaken for completion", async () => {
+  const db = fakeDatabase();
+  assert.equal((await guardedOperation(db.connect(), "one", async () => ({ complete: false }))).status, "recovery-required");
+  assert.equal(db.marker(), "one");
+});
+
+test("marker write failure never calls external operation", async () => {
+  const db = fakeDatabase();
+  await assert.rejects(guardedOperation(db.connect({ failWrite: true }), "one", async () => assert.fail("operation ran")), /marker write failed/);
+  assert.equal(db.marker(), null);
+});
+
+test("marker clear failure blocks subsequent operation", async () => {
+  const db = fakeDatabase();
+  await assert.rejects(guardedOperation(db.connect({ failClear: true }), "one", async () => ({ complete: true })), /marker clear failed/);
+  assert.equal(db.marker(), "one");
+  assert.equal((await guardedOperation(db.connect(), "two", async () => assert.fail("unsafe retry"))).status, "recovery-required");
+});
