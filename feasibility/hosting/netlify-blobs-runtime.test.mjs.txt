@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {createBlobsRuntime} from "./netlify-blobs-runtime.mjs";
 const origin="https://mamoor-feasibility.netlify.app",api="https://nachwujhjnueykcvzeiu.supabase.co/auth/v1/",email="mamoor-feasibility-a@example.com";
 const admission="a".repeat(64),publishableKey="sb_publishable_offline_fixture_only",token="fake-access-token",uid="synthetic-user";
+const admissionDigest=createHash("sha256").update(Buffer.from(admission,"hex")).digest("hex");
 const ctx={site:{id:"06e3778e-2782-40e4-99c9-370686ad2b54"},deploy:{context:"production",published:true},user:{id:"fake-team-user",expiresAt:new Date(1000000)}};
 function rig(){
  let value=null,etag=null,seq=0,opens=0,now=1000,randomId=1,mode="ok";const calls=[];
@@ -22,13 +24,13 @@ function rig(){
   assert.equal(path,"logout?scope=global");assert.equal(opts.method,"POST");
   return mode==="logout-fail"?Response.json({error:"synthetic"},{status:503}):new Response(null,{status:204});
  };
- const opts={admission,publishableKey,open:()=>{opens++;return blob;},transport,clock:()=>now,random:()=>String(randomId++).padStart(64,"0")};
+ const opts={admissionDigest,loginDeadline:601000,publishableKey,open:()=>{opens++;return blob;},transport,clock:()=>now,random:()=>String(randomId++).padStart(64,"0")};
  const request=(path,method="GET",headers={},body)=>new Request(origin+path,{method,headers,...(body?{body:JSON.stringify(body)}:{})});
  const login=()=>request("/login","POST",{origin,"content-type":"application/json","x-fixture-admission":admission},{email,password:"fake-password"});
  return {opts,make:()=>createBlobsRuntime(opts),request,login,calls,opens:()=>opens,state:()=>structuredClone(value),setMode:m=>mode=m,advance:ms=>now+=ms};
 }
 test("invalid config including privileged key rejected before store or network",()=>{
- const r=rig();for(const v of [{admission:""},{publishableKey:"sb_secret_not_allowed"},{publishableKey:"legacy-jwt"},{open:null}])assert.throws(()=>createBlobsRuntime({...r.opts,...v}));assert.equal(r.opens(),0);assert.equal(r.calls.length,0);
+ const r=rig();for(const v of [{admission:""},{admissionDigest:"bad"},{admissionDigest:undefined},{loginDeadline:Infinity},{loginDeadline:0},{loginDeadline:1801001},{publishableKey:"sb_secret_not_allowed"},{publishableKey:"legacy-jwt"},{open:null}])assert.throws(()=>createBlobsRuntime({...r.opts,...v}));assert.equal(r.opens(),0);assert.equal(r.calls.length,0);
 });
 test("context, route, method, admission, origin and cookie checks before store/network",async()=>{
  const r=rig(),h=r.make();
@@ -39,6 +41,7 @@ test("context, route, method, admission, origin and cookie checks before store/n
  assert.equal((await h.handle(r.request("/login","POST",{origin,"x-fixture-admission":"wrong"}),ctx)).status,403);
  assert.equal((await h.handle(r.request("/login","POST",{"x-fixture-admission":admission}),ctx)).status,403);
  assert.equal((await h.handle(r.request("/protected"),ctx)).status,401);
+ for(const v of [admissionDigest,admission.toUpperCase(),"a".repeat(63),"a".repeat(65),admission+", "+admission])assert.equal((await h.handle(r.request("/login","POST",{origin,"x-fixture-admission":v}),ctx)).status,403);
  assert.equal(r.opens(),0);assert.equal(r.calls.length,0);
 });
 test("composed request lifecycle preserves opaque cookie, server token, CSRF, revocation",async()=>{
@@ -59,4 +62,13 @@ test("definitive rejection permits next attempt; ambiguous responses retain reco
 });
 test("internal expiry revokes or fails closed; no public recovery route",async()=>{
  for(const fail of [false,true]){const r=rig();const res=await r.make().handle(r.login(),ctx);assert.equal(res.status,200);const cookie=res.headers.get("set-cookie").split(";")[0];assert.equal((await r.make().expire()).status,204);r.advance(300001);if(fail)r.setMode("logout-fail");assert.equal((await r.make().expire()).status,fail?503:204);assert.equal((await r.make().handle(r.request("/protected","GET",{cookie}),ctx)).status,fail?503:401);assert.equal(r.state().session?.active,fail?false:undefined);assert.equal(r.calls.filter(x=>x==="logout?scope=global").length,1);}
+});
+
+test("expired login window refuses Auth before store access while existing logout remains possible",async()=>{
+ const r=rig();r.advance(600000);assert.equal((await r.make().handle(r.login(),ctx)).status,403);assert.equal(r.opens(),0);assert.equal(r.calls.length,0);
+ const p=rig();p.advance(599999);const res=await p.make().handle(p.login(),ctx);assert.equal(res.status,200);
+ const cookie=res.headers.get("set-cookie").split(";")[0],csrf=(await res.json()).csrf;p.advance(1);
+ assert.equal((await p.make().handle(p.login(),ctx)).status,403);
+ assert.equal((await p.make().handle(p.request("/logout","POST",{origin,cookie,"x-csrf-token":csrf}),ctx)).status,200);
+ assert.equal(p.state().session,null);
 });
