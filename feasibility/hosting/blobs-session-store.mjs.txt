@@ -40,6 +40,17 @@ export function createBlobsSessionStore(blob){
     return {state:next,etag:r.etag};
   }
   return Object.freeze({
+    // Read-only classification; never return session contents, tokens or identifiers.
+    async inspect(now){
+      if(!Number.isSafeInteger(now)||now<=0)throw Error("invalid clock");
+      const r=await read();
+      if(r===null)return "absent";
+      const s=r.state;
+      if(s.marker!==null)return "recovery-required";
+      if(s.session===null)return s.alarm===null?"clean":"recovery-required";
+      if(!s.session.active||s.alarm!==s.session.expires)return "recovery-required";
+      return s.session.expires<=now?"due":"active";
+    },
     async run(marker,operation){
       if(typeof marker!=="string"||!HEX.test(marker)||typeof operation!=="function")throw Error("invalid operation");
       const prior=await read();
