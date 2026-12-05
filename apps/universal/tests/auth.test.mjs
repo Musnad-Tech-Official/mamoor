@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { URL } from 'node:url';
+import { createClient } from '@supabase/supabase-js';
 import test from 'node:test';
 import { createIdentityController } from '../src/lib/auth/controller.ts';
 import {
@@ -221,19 +224,110 @@ test('definitive invalid credentials allow a new attempt; ambiguous login never 
       error: { code: 'invalid_credentials' },
     }),
   };
-  const clear = async () => { cleanups++; };
+  const clear = async () => {
+    cleanups++;
+  };
   const definitive = createIdentityController(createSdkTransport(auth, clear));
   await definitive.restore();
   assert.equal(await definitive.signIn('test@example.com', 'p'), false);
   assert.equal(definitive.state().kind, 'signed-out');
-  const ambiguous = createIdentityController(createSdkTransport({
-    ...auth,
-    signInWithPassword: async () => { throw Error('lost response'); },
-  }, clear));
+  const ambiguous = createIdentityController(
+    createSdkTransport(
+      {
+        ...auth,
+        signInWithPassword: async () => {
+          throw Error('lost response');
+        },
+      },
+      clear,
+    ),
+  );
   await ambiguous.restore();
   assert.equal(await ambiguous.signIn('test@example.com', 'p'), false);
   assert.equal(ambiguous.state().kind, 'blocked');
   assert.equal(await ambiguous.signOut(), false);
   assert.equal(ambiguous.state().kind, 'blocked');
   assert.equal(cleanups, 1);
+});
+
+test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', async () => {
+  const origin = 'https://aaaaaaaaaaaaaaaaaaaa.supabase.co';
+  const now = Math.floor(Date.now() / 1000);
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const access = part({ alg: 'HS256', typ: 'JWT' }) + '.' + part({
+    sub: userId, aud: 'authenticated', role: 'authenticated',
+    iat: now, exp: now + 3600, is_anonymous: false,
+    session_id: '22222222-2222-4222-8222-222222222222',
+  }) + '.synthetic-signature';
+  const user = {
+    id: userId, aud: 'authenticated', role: 'authenticated',
+    email: 'test@example.com', is_anonymous: false,
+    app_metadata: {}, user_metadata: { language: 'ar' },
+    created_at: '2026-01-01T00:00:00Z',
+  };
+  const calls = [];
+  const fetch = async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.origin, origin);
+    const method = options?.method ?? 'GET';
+    calls.push(method + ' ' + url.pathname);
+    if (url.pathname === '/auth/v1/token' && url.searchParams.get('grant_type') === 'password') {
+      assert.equal(method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), {
+        email: 'test@example.com', password: 'synthetic-password',
+        gotrue_meta_security: {},
+      });
+      return globalThis.Response.json({
+        access_token: access, refresh_token: 'synthetic-refresh-token',
+        token_type: 'bearer', expires_in: 3600, expires_at: now + 3600, user,
+      });
+    }
+    if (url.pathname === '/auth/v1/user') {
+      assert.equal(method, 'GET');
+      assert.equal(new globalThis.Headers(options.headers).get('authorization'), 'Bearer ' + access);
+      return globalThis.Response.json(user);
+    }
+    if (url.pathname === '/auth/v1/logout' && url.searchParams.get('scope') === 'local') {
+      assert.equal(method, 'POST');
+      return new globalThis.Response(null, { status: 204 });
+    }
+    throw Error('Unexpected synthetic request');
+  };
+  const m = memory();
+  const make = () => {
+    const storage = createSecureSessionStorage(m.port);
+    const client = createClient(origin, 'sb_publishable_syntheticfixtureonly1234567890', {
+      global: { fetch },
+      auth: {
+        storage,
+        storageKey: NATIVE_SESSION_KEY,
+        persistSession: true,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        flowType: 'pkce',
+      },
+    });
+    return createIdentityController(createSdkTransport(client.auth, async () => {
+      for (const key of [NATIVE_SESSION_KEY, NATIVE_SESSION_KEY + '-user', NATIVE_SESSION_KEY + '-code-verifier']) {
+        await storage.removeItem(key);
+      }
+    }));
+  };
+  const first = make();
+  await first.restore();
+  assert.equal(first.state().kind, 'signed-out');
+  assert.equal(await first.signIn('Test@Example.com', 'synthetic-password'), true);
+  assert.deepEqual(first.state(), { kind: 'identity-verified', userId });
+  assert(m.map.size > 0);
+  const restored = make();
+  assert.equal(await restored.restore(), true);
+  assert.deepEqual(restored.state(), { kind: 'identity-verified', userId });
+  assert.equal(await restored.signOut(), true);
+  assert.equal(m.map.size, 0);
+  const after = make();
+  await after.restore();
+  assert.equal(after.state().kind, 'signed-out');
+  assert(calls.includes('POST /auth/v1/token'));
+  assert(calls.filter(x => x === 'GET /auth/v1/user').length >= 2);
+  assert(calls.includes('POST /auth/v1/logout'));
 });

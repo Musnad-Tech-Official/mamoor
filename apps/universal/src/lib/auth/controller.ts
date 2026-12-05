@@ -64,7 +64,9 @@ export function createIdentityController(transport: IdentityTransport) {
     pending = work;
     try {
       await work;
-      return current === generation && currentState().kind === 'identity-verified';
+      return (
+        current === generation && currentState().kind === 'identity-verified'
+      );
     } finally {
       if (pending === work) pending = null;
     }

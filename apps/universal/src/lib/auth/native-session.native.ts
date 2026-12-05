@@ -33,8 +33,7 @@ export function getNativeIdentityController() {
     getItem: (key) => SecureStore.getItemAsync(physicalKey(key), options),
     setItem: (key, value) =>
       SecureStore.setItemAsync(physicalKey(key), value, options),
-    removeItem: (key) =>
-      SecureStore.deleteItemAsync(physicalKey(key), options),
+    removeItem: (key) => SecureStore.deleteItemAsync(physicalKey(key), options),
   });
   try {
     const client = createClient(config.url, config.publishableKey, {
