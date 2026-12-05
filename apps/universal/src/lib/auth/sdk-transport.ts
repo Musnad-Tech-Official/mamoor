@@ -34,7 +34,7 @@ export function createSdkTransport(
     return { kind: 'verified', userId: data.user.id };
   }
   return Object.freeze({
-    async signIn(email: string, password: string) {
+    async signIn(email: string, password: string): Promise<IdentityResult> {
       try {
         const { data, error } = await auth.signInWithPassword({
           email,
@@ -61,7 +61,7 @@ export function createSdkTransport(
         return unavailable;
       }
     },
-    async restore() {
+    async restore(): Promise<IdentityResult> {
       try {
         const { data, error } = await auth.getSession();
         if (error) {
