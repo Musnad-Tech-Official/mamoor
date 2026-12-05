@@ -5,8 +5,15 @@
     "version": "0.0.0",
     "scheme": "mamoor",
     "orientation": "default",
-    "platforms": ["android", "ios", "web"],
-    "plugins": ["expo-router"],
+    "platforms": [
+      "android",
+      "ios",
+      "web"
+    ],
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ],
     "web": {
       "bundler": "metro",
       "output": "single"

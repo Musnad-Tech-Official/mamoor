@@ -11,7 +11,7 @@
     "typecheck": "pnpm -r --if-present run typecheck",
     "lint": "eslint . --max-warnings 0",
     "format:check": "prettier --check .",
-    "test": "node --experimental-strip-types --test packages/config/tests/env.test.mjs && pnpm --filter @mamoor/ui test"
+    "test": "node --experimental-strip-types --test packages/config/tests/env.test.mjs && pnpm --filter @mamoor/ui test && node --experimental-strip-types --test apps/universal/tests/auth.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
