@@ -7,6 +7,7 @@ import { createIdentityController } from './controller';
 import {
   createSecureSessionStorage,
   NATIVE_SESSION_KEY,
+  NATIVE_STORAGE_KEYS,
 } from './secure-storage';
 import { createSdkTransport } from './sdk-transport';
 
@@ -49,11 +50,7 @@ export function getNativeIdentityController() {
     controller = createIdentityController(
       createSdkTransport(client.auth, async () => {
         let failed = false;
-        for (const key of [
-          NATIVE_SESSION_KEY,
-          NATIVE_SESSION_KEY + '-user',
-          NATIVE_SESSION_KEY + '-code-verifier',
-        ]) {
+        for (const key of NATIVE_STORAGE_KEYS) {
           try {
             await storage.removeItem(key);
           } catch {

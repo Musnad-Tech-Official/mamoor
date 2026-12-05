@@ -7,11 +7,13 @@ export interface EncryptedKeyValue {
 export const NATIVE_SESSION_KEY = 'mamoor-native-session-v1';
 const CHUNK = 400;
 const LIMIT = 32;
-const keys = new Set([
+export const NATIVE_STORAGE_KEYS = Object.freeze([
   NATIVE_SESSION_KEY,
   NATIVE_SESSION_KEY + '-code-verifier',
   NATIVE_SESSION_KEY + '-user',
+  NATIVE_SESSION_KEY + '-flows-code-verifier',
 ]);
+const keys = new Set(NATIVE_STORAGE_KEYS);
 
 /** Only one adapter instance may own this fixed storage namespace. */
 export function createSecureSessionStorage(port: EncryptedKeyValue) {

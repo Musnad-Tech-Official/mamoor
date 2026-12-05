@@ -7,6 +7,7 @@ import { createIdentityController } from '../src/lib/auth/controller.ts';
 import {
   createSecureSessionStorage,
   NATIVE_SESSION_KEY,
+  NATIVE_STORAGE_KEYS,
 } from '../src/lib/auth/secure-storage.ts';
 import { createSdkTransport } from '../src/lib/auth/sdk-transport.ts';
 import { getNativeIdentityController } from '../src/lib/auth/native-session.web.ts';
@@ -279,8 +280,6 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
     created_at: '2026-01-01T00:00:00Z',
   };
   const calls = [];
-  const logoutDiagnostics = [];
-  const storageCalls = [];
   const fetch = async (input, options) => {
     const url = new URL(input);
     assert.equal(url.origin, origin);
@@ -331,11 +330,7 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
       {
         global: { fetch },
         auth: {
-          storage: {
-            getItem: (key) => { storageCalls.push(['get', key]); return storage.getItem(key); },
-            setItem: (key, value) => { storageCalls.push(['set', key]); return storage.setItem(key, value); },
-            removeItem: (key) => { storageCalls.push(['remove', key]); return storage.removeItem(key); },
-          },
+          storage,
           storageKey: NATIVE_SESSION_KEY,
           persistSession: true,
           autoRefreshToken: false,
@@ -345,26 +340,8 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
       },
     );
     return createIdentityController(
-      createSdkTransport({
-        signInWithPassword: (input) => client.auth.signInWithPassword(input),
-        getSession: () => client.auth.getSession(),
-        getUser: () => client.auth.getUser(),
-        signOut: async (options) => {
-          try {
-            const result = await client.auth.signOut(options);
-            logoutDiagnostics.push(result.error ? { name: result.error.name, code: result.error.code, status: result.error.status, message: result.error.message } : 'sdk-accepted');
-            return result;
-          } catch (error) {
-            logoutDiagnostics.push(String(error));
-            throw error;
-          }
-        },
-      }, async () => {
-        for (const key of [
-          NATIVE_SESSION_KEY,
-          NATIVE_SESSION_KEY + '-user',
-          NATIVE_SESSION_KEY + '-code-verifier',
-        ]) {
+      createSdkTransport(client.auth, async () => {
+        for (const key of NATIVE_STORAGE_KEYS) {
           await storage.removeItem(key);
         }
       }),
@@ -382,7 +359,7 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
   const restored = make();
   assert.equal(await restored.restore(), true);
   assert.deepEqual(restored.state(), { kind: 'identity-verified', userId });
-  assert.equal(await restored.signOut(), true, JSON.stringify({ calls, logoutDiagnostics, storageCalls }));
+  assert.equal(await restored.signOut(), true);
   assert.equal(m.map.size, 0);
   const after = make();
   await after.restore();
