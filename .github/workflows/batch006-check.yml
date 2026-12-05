@@ -31,7 +31,13 @@ jobs:
           echo MAMOOR_BATCH006_LOCK_END
           sha256sum pnpm-lock.yaml
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          pnpm exec prettier --write docs/auth/identity-foundation.md apps/universal/src/lib/auth apps/universal/tests/auth.test.mjs apps/universal/package.json apps/universal/app.json package.json
+          pnpm exec prettier --write docs/auth/identity-foundation.md apps/universal/src/lib/auth apps/universal/tests/auth.test.mjs apps/universal/package.json apps/universal/app.json package.json tools/mati/*.mjs
+          for path in tools/mati/*.mjs; do
+            echo "MATI_FORMATTED_BEGIN $path"
+            base64 -w 0 "$path"
+            echo
+            echo "MATI_FORMATTED_END $path"
+          done
           echo MAMOOR_BATCH006_FORMAT_BEGIN
           git diff --no-ext-diff -- . ':!pnpm-lock.yaml'
           echo MAMOOR_BATCH006_FORMAT_END
