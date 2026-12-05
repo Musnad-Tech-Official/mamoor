@@ -1,0 +1,74 @@
+name: MATI - hosted adapters local qualification
+# Real local Supabase only; never deploy or grant hosted credentials.
+on:
+  push:
+    branches: ['batch/EXEC-BATCH-006']
+    paths:
+      - 'tools/mati/hosted-*.mjs'
+      - 'tools/mati/hosted-state.sql'
+      - '.github/workflows/mati-ports-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  ports-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Install frozen dependencies and verified CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          mkdir -p "$RUNNER_TEMP/mati-bin"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 "https://github.com/supabase/cli/releases/download/v2.122.1/supabase_2.122.1_linux_amd64.tar.gz" -o "$RUNNER_TEMP/mati-cli.tar.gz"
+          echo "3e54b98e5ead7be0a3b0753526833d4cc9a55304e4d57da0d72f1efc342738ea  $RUNNER_TEMP/mati-cli.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/mati-cli.tar.gz" -C "$RUNNER_TEMP/mati-bin"
+          test -x "$RUNNER_TEMP/mati-bin/supabase"
+          echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
+          docker info >/dev/null
+          command -v psql >/dev/null
+          echo MATI_TOOLCHAIN_PASS
+      - name: Verify local actual broker adapters
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_SERVICE_ROLE_KEY
+          repo="$GITHUB_WORKSPACE"
+          dir="$RUNNER_TEMP/mati"
+          mkdir "$dir"
+          cd "$dir"
+          cleanup() {
+            result=$?
+            trap - EXIT
+            cd "$dir"
+            if supabase stop --no-backup >"$RUNNER_TEMP/mati-ports-stop.log" 2>&1; then
+              echo MATI_PORTS_STACK_STOP_PASS
+            else
+              echo MATI_PORTS_STACK_STOP_FAILED
+              result=1
+            fi
+            rm -f "$RUNNER_TEMP/mati-ports-status.json" "$RUNNER_TEMP/mati-ports-start.log" "$RUNNER_TEMP/mati-ports-stop.log"
+            if docker ps -a --format '{{.Names}}' | grep -E '^supabase_.*_mati$'; then result=1; fi
+            if docker volume ls --format '{{.Name}}' | grep -E '^supabase_.*_mati$'; then result=1; fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          test "$(supabase --version | tail -1)" = 2.122.1
+          supabase init >"$RUNNER_TEMP/mati-ports-start.log" 2>&1
+          if ! supabase start >>"$RUNNER_TEMP/mati-ports-start.log" 2>&1; then
+            echo MATI_PORTS_STACK_START_FAILED
+            exit 1
+          fi
+          supabase status -o json >"$RUNNER_TEMP/mati-ports-status.json" 2>>"$RUNNER_TEMP/mati-ports-start.log"
+          cd "$repo"
+          node --check tools/mati/hosted-ports.mjs
+          node --check tools/mati/hosted-ports.test.mjs
+          timeout 240 node tools/mati/hosted-ports.test.mjs "$RUNNER_TEMP/mati-ports-status.json"
