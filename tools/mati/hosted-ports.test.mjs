@@ -1,3 +1,4 @@
+/* global process:readonly, URL:readonly, setTimeout:readonly, clearTimeout:readonly, Request:readonly, fetch:readonly, AbortSignal:readonly */
 // Integration test ONLY: real disposable Supabase; no hosted connection.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
