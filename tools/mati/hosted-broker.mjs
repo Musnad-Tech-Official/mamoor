@@ -1,3 +1,4 @@
+/* global TextEncoder:readonly, TextDecoder:readonly, crypto:readonly, atob:readonly, btoa:readonly, fetch:readonly, AbortSignal:readonly, Response:readonly, URL:readonly */
 // MATI hosted broker core. No provider credentials, deployment, or public route.
 // The server constructs the verifier and ports; callers cannot supply trust policy.
 // State port MUST implement atomic replay, one open lease, compare-and-set and fencing.
@@ -23,7 +24,7 @@ const json = s => JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b64url
 function validatePolicy(p) {
   must(p && typeof p.repository==='string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.repository));
   must(typeof p.repositoryId==='string' && typeof p.ownerId==='string' && typeof p.workflowSha==='string' && DECIMAL.test(p.repositoryId) && DECIMAL.test(p.ownerId) && SHA.test(p.workflowSha));
-  must(typeof p.ref==='string' && /^refs\/heads\/[A-Za-z0-9_.\/-]+$/.test(p.ref));
+  must(typeof p.ref==='string' && /^refs\/heads\/[A-Za-z0-9_./-]+$/.test(p.ref));
   must(typeof p.workflowPath==='string' && /^\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/.test(p.workflowPath));
   must(typeof p.audience==='string' && /^urn:mamoor:mati:hosted:[a-z0-9-]+$/.test(p.audience));
   return Object.freeze({...p});
