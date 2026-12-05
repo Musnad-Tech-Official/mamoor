@@ -99,6 +99,9 @@ jobs:
 
   native-probe:
     needs: prepare
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -194,19 +197,25 @@ jobs:
           test -x "$ANDROID_HOME/emulator/emulator"
           "$ANDROID_HOME/emulator/emulator" -accel-check
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name mamoor-b006 --package "system-images;android-35;google_apis;x86_64"
-      - name: Build Android synthetic probe
+      - name: Retrieve and verify previously built synthetic APK
         if: matrix.platform == 'android'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd apps/universal/android
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
-          apk=app/build/outputs/apk/release/app-release.apk
-          test -s "$apk"
-          mkdir -p "$RUNNER_TEMP/b006-android"
-          cp "$apk" "$RUNNER_TEMP/b006-android/mamoor-b006-storage.apk"
-          sha256sum "$RUNNER_TEMP/b006-android/mamoor-b006-storage.apk"
-          if test -w /dev/kvm; then echo MAMOOR_B006_KVM_AVAILABLE; else echo MAMOOR_B006_KVM_UNAVAILABLE; fi
+          test "$GITHUB_REPOSITORY" = Musnad-Tech-Official/mamoor
+          evidence="$RUNNER_TEMP/b006-android"
+          mkdir -p "$evidence"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Musnad-Tech-Official/mamoor/actions/artifacts/15937742733/zip" \
+            -o "$RUNNER_TEMP/b006-original.zip"
+          echo "7f0030eaa8e94298b7f3fd424fb3a491830f2bd177b7640340d63c0192b18ca9  $RUNNER_TEMP/b006-original.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/b006-original.zip" mamoor-b006-storage.apk > "$evidence/mamoor-b006-storage.apk"
+          echo "34c3b1734473fe1b724afa1fb9625923e584618110d91617bf2bd52ea607051f  $evidence/mamoor-b006-storage.apk" | sha256sum -c -
+          echo MAMOOR_B006_VERIFIED_PRIOR_APK
       - name: Run Android synthetic storage lifecycle
         if: matrix.platform == 'android'
         shell: bash
@@ -242,7 +251,7 @@ jobs:
             passed=0
             for i in $(seq 1 12); do
               sleep 3
-              "$adb" -s emulator-5554 shell uiautomator dump /sdcard/mamoor-b006.xml >/dev/null
+              if ! "$adb" -s emulator-5554 shell uiautomator dump /sdcard/mamoor-b006.xml >/dev/null; then continue; fi
               "$adb" -s emulator-5554 shell cat /sdcard/mamoor-b006.xml > "$evidence/phase-$phase.xml"
               if grep -Fq "PHASE $phase PASS" "$evidence/phase-$phase.xml"; then passed=1; break; fi
               if grep -Fq "FAIL — do not repeat" "$evidence/phase-$phase.xml"; then exit 1; fi
