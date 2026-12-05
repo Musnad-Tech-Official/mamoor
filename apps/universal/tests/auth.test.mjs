@@ -253,41 +253,69 @@ test('definitive invalid credentials allow a new attempt; ambiguous login never 
 test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', async () => {
   const origin = 'https://aaaaaaaaaaaaaaaaaaaa.supabase.co';
   const now = Math.floor(Date.now() / 1000);
-  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const access = part({ alg: 'HS256', typ: 'JWT' }) + '.' + part({
-    sub: userId, aud: 'authenticated', role: 'authenticated',
-    iat: now, exp: now + 3600, is_anonymous: false,
-    session_id: '22222222-2222-4222-8222-222222222222',
-  }) + '.synthetic-signature';
+  const part = (value) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  const access =
+    part({ alg: 'HS256', typ: 'JWT' }) +
+    '.' +
+    part({
+      sub: userId,
+      aud: 'authenticated',
+      role: 'authenticated',
+      iat: now,
+      exp: now + 3600,
+      is_anonymous: false,
+      session_id: '22222222-2222-4222-8222-222222222222',
+    }) +
+    '.synthetic-signature';
   const user = {
-    id: userId, aud: 'authenticated', role: 'authenticated',
-    email: 'test@example.com', is_anonymous: false,
-    app_metadata: {}, user_metadata: { language: 'ar' },
+    id: userId,
+    aud: 'authenticated',
+    role: 'authenticated',
+    email: 'test@example.com',
+    is_anonymous: false,
+    app_metadata: {},
+    user_metadata: { language: 'ar' },
     created_at: '2026-01-01T00:00:00Z',
   };
   const calls = [];
+  const logoutDiagnostics = [];
   const fetch = async (input, options) => {
     const url = new URL(input);
     assert.equal(url.origin, origin);
     const method = options?.method ?? 'GET';
-    calls.push(method + ' ' + url.pathname);
-    if (url.pathname === '/auth/v1/token' && url.searchParams.get('grant_type') === 'password') {
+    calls.push(method + ' ' + url.pathname + url.search);
+    if (
+      url.pathname === '/auth/v1/token' &&
+      url.searchParams.get('grant_type') === 'password'
+    ) {
       assert.equal(method, 'POST');
       assert.deepEqual(JSON.parse(options.body), {
-        email: 'test@example.com', password: 'synthetic-password',
+        email: 'test@example.com',
+        password: 'synthetic-password',
         gotrue_meta_security: {},
       });
       return globalThis.Response.json({
-        access_token: access, refresh_token: 'synthetic-refresh-token',
-        token_type: 'bearer', expires_in: 3600, expires_at: now + 3600, user,
+        access_token: access,
+        refresh_token: 'synthetic-refresh-token',
+        token_type: 'bearer',
+        expires_in: 3600,
+        expires_at: now + 3600,
+        user,
       });
     }
     if (url.pathname === '/auth/v1/user') {
       assert.equal(method, 'GET');
-      assert.equal(new globalThis.Headers(options.headers).get('authorization'), 'Bearer ' + access);
+      assert.equal(
+        new globalThis.Headers(options.headers).get('authorization'),
+        'Bearer ' + access,
+      );
       return globalThis.Response.json(user);
     }
-    if (url.pathname === '/auth/v1/logout' && url.searchParams.get('scope') === 'local') {
+    if (
+      url.pathname === '/auth/v1/logout' &&
+      url.searchParams.get('scope') === 'local'
+    ) {
       assert.equal(method, 'POST');
       return new globalThis.Response(null, { status: 204 });
     }
@@ -296,38 +324,65 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
   const m = memory();
   const make = () => {
     const storage = createSecureSessionStorage(m.port);
-    const client = createClient(origin, 'sb_publishable_syntheticfixtureonly1234567890', {
-      global: { fetch },
-      auth: {
-        storage,
-        storageKey: NATIVE_SESSION_KEY,
-        persistSession: true,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-        flowType: 'pkce',
+    const client = createClient(
+      origin,
+      'sb_publishable_syntheticfixtureonly1234567890',
+      {
+        global: { fetch },
+        auth: {
+          storage,
+          storageKey: NATIVE_SESSION_KEY,
+          persistSession: true,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+          flowType: 'pkce',
+        },
       },
-    });
-    return createIdentityController(createSdkTransport(client.auth, async () => {
-      for (const key of [NATIVE_SESSION_KEY, NATIVE_SESSION_KEY + '-user', NATIVE_SESSION_KEY + '-code-verifier']) {
-        await storage.removeItem(key);
-      }
-    }));
+    );
+    return createIdentityController(
+      createSdkTransport({
+        signInWithPassword: (input) => client.auth.signInWithPassword(input),
+        getSession: () => client.auth.getSession(),
+        getUser: () => client.auth.getUser(),
+        signOut: async (options) => {
+          try {
+            const result = await client.auth.signOut(options);
+            logoutDiagnostics.push(result.error ? { name: result.error.name, code: result.error.code, status: result.error.status, message: result.error.message } : 'sdk-accepted');
+            return result;
+          } catch (error) {
+            logoutDiagnostics.push(String(error));
+            throw error;
+          }
+        },
+      }, async () => {
+        for (const key of [
+          NATIVE_SESSION_KEY,
+          NATIVE_SESSION_KEY + '-user',
+          NATIVE_SESSION_KEY + '-code-verifier',
+        ]) {
+          await storage.removeItem(key);
+        }
+      }),
+    );
   };
   const first = make();
   await first.restore();
   assert.equal(first.state().kind, 'signed-out');
-  assert.equal(await first.signIn('Test@Example.com', 'synthetic-password'), true);
+  assert.equal(
+    await first.signIn('Test@Example.com', 'synthetic-password'),
+    true,
+  );
   assert.deepEqual(first.state(), { kind: 'identity-verified', userId });
   assert(m.map.size > 0);
   const restored = make();
   assert.equal(await restored.restore(), true);
   assert.deepEqual(restored.state(), { kind: 'identity-verified', userId });
-  assert.equal(await restored.signOut(), true);
+  assert.equal(await restored.signOut(), true, JSON.stringify({ calls, logoutDiagnostics }));
   assert.equal(m.map.size, 0);
   const after = make();
   await after.restore();
   assert.equal(after.state().kind, 'signed-out');
-  assert(calls.includes('POST /auth/v1/token'));
-  assert(calls.filter(x => x === 'GET /auth/v1/user').length >= 2);
-  assert(calls.includes('POST /auth/v1/logout'));
+  assert(calls.includes('POST /auth/v1/token?grant_type=password'));
+  assert(calls.filter((x) => x === 'GET /auth/v1/user').length >= 2);
+  assert(calls.includes('POST /auth/v1/logout?scope=local'));
 });
