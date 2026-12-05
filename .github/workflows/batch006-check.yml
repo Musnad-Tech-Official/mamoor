@@ -40,6 +40,15 @@ jobs:
           pnpm test
           pnpm --filter @mamoor/universal exec expo install --check
           pnpm audit
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('.github/workflows/batch006-check.yml').read_text().splitlines()
+          start=p.index("          cat > apps/universal/tests/.b006-live-probe.mjs <<'B006_JS'")+1
+          end=p.index('          B006_JS',start)
+          Path('/tmp/b006-live-syntax.mjs').write_text('\n'.join(line[10:] for line in p[start:end])+'\n')
+          PY
+          node --check /tmp/b006-live-syntax.mjs
+          echo B006_LIVE_SCRIPT_SYNTAX_PASS
           echo MAMOOR_BATCH006_PREPARE_PASS
 
   exports:
@@ -98,6 +107,7 @@ jobs:
           git diff --exit-code -- pnpm-lock.yaml
 
   native-probe:
+    if: github.event.head_commit.message != 'test(auth): stage protected B006 live fixture' && github.event.head_commit.message != 'test(auth): execute protected B006 live fixture'
     needs: prepare
     permissions:
       contents: read
@@ -285,3 +295,141 @@ jobs:
           name: mamoor-b006-ios-synthetic-storage
           path: ${{ runner.temp }}/b006-ios-evidence/*.png
           retention-days: 3
+
+  live-auth:
+    if: github.repository == 'Musnad-Tech-Official/mamoor' && github.ref == 'refs/heads/batch/EXEC-BATCH-006' && github.event.head_commit.message == 'test(auth): execute protected B006 live fixture'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: mamoor-b006-auth
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Install pinned dependencies without fixture secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          test "$(node --version)" = v22.23.5
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+      - name: Run bounded live synthetic Auth lifecycle
+        shell: bash
+        env:
+          B006_AUTH_URL: ${{ secrets.B006_AUTH_URL }}
+          B006_AUTH_PUBLISHABLE_KEY: ${{ secrets.B006_AUTH_PUBLISHABLE_KEY }}
+          B006_AUTH_PASSWORD: ${{ secrets.B006_AUTH_PASSWORD }}
+          B006_AUTH_USER_ID: ${{ secrets.B006_AUTH_USER_ID }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f apps/universal/tests/.b006-live-probe.mjs' EXIT
+          cat > apps/universal/tests/.b006-live-probe.mjs <<'B006_JS'
+          import { randomBytes } from 'node:crypto';
+          import { createClient } from '@supabase/supabase-js';
+          import { parseSupabaseEnv } from '../../../packages/config/src/env.ts';
+          import { createIdentityController } from '../src/lib/auth/controller.ts';
+          import { createSecureSessionStorage, NATIVE_SESSION_KEY, NATIVE_STORAGE_KEYS } from '../src/lib/auth/secure-storage.ts';
+          import { createSdkTransport } from '../src/lib/auth/sdk-transport.ts';
+          
+          const say = (s) => process.stdout.write(s + '\n');
+          // The only emitted values are fixed stage markers, never provider responses.
+          for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace']) console[name] = () => {};
+          const email = 'mamoor-b006@example.com';
+          const config = parseSupabaseEnv(process.env.B006_AUTH_URL, process.env.B006_AUTH_PUBLISHABLE_KEY);
+          const password = process.env.B006_AUTH_PASSWORD;
+          const expected = process.env.B006_AUTH_USER_ID;
+          const map = new Map();
+          const port = {
+            getItem: async (key) => map.get(key) ?? null,
+            setItem: async (key, value) => { map.set(key, value); },
+            removeItem: async (key) => { map.delete(key); },
+          };
+          let current;
+          let logoutAttempted = false;
+          let started = false;
+          function requireCheck(condition) {
+            if (!condition) throw Error('check failed');
+          }
+          function make() {
+            const storage = createSecureSessionStorage(port);
+            const client = createClient(config.url, config.publishableKey, {
+              global: {
+                fetch: async (input, init) => {
+                  const url = new URL(typeof input === 'string' ? input : input.url);
+                  const method = init?.method ?? 'GET';
+                  const allowed =
+                    (method === 'GET' && url.pathname === '/auth/v1/user' && !url.search) ||
+                    (method === 'POST' && url.pathname === '/auth/v1/token' &&
+                      ['password', 'refresh_token'].includes(url.searchParams.get('grant_type')) && [...url.searchParams].length === 1) ||
+                    (method === 'POST' && url.pathname === '/auth/v1/logout' &&
+                      url.searchParams.get('scope') === 'local' && [...url.searchParams].length === 1);
+                  requireCheck(url.origin === config.url && allowed);
+                  return fetch(input, { ...init, redirect: 'error', signal: AbortSignal.timeout(20000) });
+                },
+              },
+              auth: {
+                storage, storageKey: NATIVE_SESSION_KEY, persistSession: true,
+                autoRefreshToken: false, detectSessionInUrl: false, flowType: 'pkce',
+              },
+            });
+            return createIdentityController(createSdkTransport(client.auth, async () => {
+              let failed = false;
+              for (const key of NATIVE_STORAGE_KEYS) {
+                try { await storage.removeItem(key); } catch { failed = true; }
+              }
+              requireCheck(!failed);
+            }));
+          }
+          function isIdentity(c) {
+            const state = c.state();
+            return state.kind === 'identity-verified' && state.userId === expected &&
+              Object.keys(state).sort().join(',') === 'kind,userId' && Object.isFrozen(state);
+          }
+          try {
+            requireCheck(config && password && password.length >= 16 && password.length <= 128 &&
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(expected ?? ''));
+            requireCheck(new URL(config.url).origin === config.url);
+            current = make();
+            requireCheck(!await current.restore() && current.state().kind === 'signed-out');
+            const wrong = randomBytes(24).toString('hex');
+            requireCheck(wrong !== password);
+            started = true;
+            requireCheck(!await current.signIn(email, wrong) && current.state().kind === 'signed-out' && map.size === 0);
+            say('B006_LIVE_INVALID_CREDENTIALS_PASS');
+            requireCheck(await current.signIn(email, password) && isIdentity(current) && map.size > 0);
+            say('B006_LIVE_SIGN_IN_PASS');
+            current = make();
+            requireCheck(await current.restore() && isIdentity(current));
+            say('B006_LIVE_RESTORE_PASS');
+            requireCheck(await current.restore() && isIdentity(current));
+            say('B006_LIVE_REVALIDATE_PASS');
+            logoutAttempted = true;
+            const logout = current.signOut();
+            requireCheck(current.state().kind === 'blocked');
+            requireCheck(await logout && current.state().kind === 'signed-out' && map.size === 0);
+            const after = make();
+            requireCheck(!await after.restore() && after.state().kind === 'signed-out' && map.size === 0);
+            say('B006_LIVE_LOGOUT_AND_LOCAL_CLEANUP_PASS');
+            say('B006_LIVE_AUTH_PASS_SERVER_CLEANUP_READBACK_REQUIRED');
+          } catch {
+            if (started && current && !logoutAttempted) {
+              logoutAttempted = true;
+              try {
+                say(await current.signOut() ? 'B006_LIVE_FAILURE_CLEANUP_REPORTED' : 'B006_LIVE_FAILURE_CLEANUP_UNCONFIRMED');
+              } catch { say('B006_LIVE_FAILURE_CLEANUP_UNCONFIRMED'); }
+            }
+            say('B006_LIVE_AUTH_FAILED_STOP_NO_RETRY');
+            process.exitCode = 1;
+          }
+          B006_JS
+          node --check apps/universal/tests/.b006-live-probe.mjs
+          timeout 120 node --experimental-strip-types apps/universal/tests/.b006-live-probe.mjs
