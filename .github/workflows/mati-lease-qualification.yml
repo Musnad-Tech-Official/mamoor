@@ -1,0 +1,129 @@
+name: MATI - durable lease qualification only
+# Disposable local Postgres proof. No hosted credentials or deployed broker.
+on:
+  push:
+    branches: ['batch/EXEC-BATCH-006']
+    paths: ['.github/workflows/mati-lease-qualification.yml']
+permissions: {}
+jobs:
+  lease-proof:
+    if: github.repository == 'Musnad-Tech-Official/mamoor' && github.ref == 'refs/heads/batch/EXEC-BATCH-006'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify pinned Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mati-bin"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 "https://github.com/supabase/cli/releases/download/v2.122.1/supabase_2.122.1_linux_amd64.tar.gz" -o "$RUNNER_TEMP/mati-cli.tar.gz"
+          echo "3e54b98e5ead7be0a3b0753526833d4cc9a55304e4d57da0d72f1efc342738ea  $RUNNER_TEMP/mati-cli.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/mati-cli.tar.gz" -C "$RUNNER_TEMP/mati-bin"
+          test -x "$RUNNER_TEMP/mati-bin/supabase"
+          echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
+          docker info >/dev/null
+          command -v psql >/dev/null
+      - name: Verify local durable transaction and recovery state
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_SERVICE_ROLE_KEY
+          test "$(supabase --version | tail -1)" = 2.122.1
+          dir="$RUNNER_TEMP/mati"
+          mkdir "$dir"
+          cd "$dir"
+          cleanup() {
+            result=$?
+            trap - EXIT
+            cd "$dir"
+            if supabase stop --no-backup >"$RUNNER_TEMP/mati-lease-stop.log" 2>&1; then
+              echo MATI_LEASE_STACK_STOP_PASS
+            else
+              echo MATI_LEASE_STACK_STOP_FAILED
+              result=1
+            fi
+            rm -f "$RUNNER_TEMP/mati-lease.mjs" "$RUNNER_TEMP/mati-lease-status.json" "$RUNNER_TEMP/mati-lease-start.log" "$RUNNER_TEMP/mati-lease-stop.log"
+            if docker ps -a --format '{{.Names}}' | grep -E '^supabase_.*_mati$'; then result=1; fi
+            if docker volume ls --format '{{.Name}}' | grep -E '^supabase_.*_mati$'; then result=1; fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          supabase init >"$RUNNER_TEMP/mati-lease-start.log" 2>&1
+          if ! supabase start >>"$RUNNER_TEMP/mati-lease-start.log" 2>&1; then
+            echo MATI_LEASE_STACK_START_FAILED
+            exit 1
+          fi
+          supabase status -o json >"$RUNNER_TEMP/mati-lease-status.json" 2>>"$RUNNER_TEMP/mati-lease-start.log"
+          cat > "$RUNNER_TEMP/mati-lease.mjs" <<'MATI_JS'
+          import { readFileSync } from 'node:fs';
+          import { execFileSync, execFile } from 'node:child_process';
+          import { promisify } from 'node:util';
+          import { randomUUID, createHash } from 'node:crypto';
+          const run=promisify(execFile);
+          const say=s=>process.stdout.write(s+'\n');
+          const check=x=>{if(!x)throw Error('lease assertion');};
+          const status=JSON.parse(readFileSync(process.argv[2],'utf8'));
+          const url=new URL(status.DB_URL);
+          check(url.protocol==='postgresql:' && ['127.0.0.1','localhost'].includes(url.hostname) && url.port==='54322');
+          const args=['-X','-A','-t','-q','-v','ON_ERROR_STOP=1',status.DB_URL,'-c'];
+          const sql=s=>execFileSync('psql',[...args,s],{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:15000}).trim();
+          const asyncSql=async s=>(await run('psql',[...args,s],{encoding:'utf8',timeout:15000})).stdout.trim();
+          const hash=x=>createHash('sha256').update(x).digest('hex');
+          const id=()=>randomUUID();
+          const q=x=>{check(typeof x==='string' && /^[a-zA-Z0-9-]+$/.test(x));return "'"+x+"'";};
+          const reserve=(j,r,a,l)=>"with consumed as (insert into mati_proof.replay(jti_hash,expires_at) values ("+q(j)+",now()+interval '10 minutes') on conflict do nothing returning 1) insert into mati_proof.lease(lease_id,run_id,run_attempt,expires_at) select "+q(l)+","+q(r)+","+a+",now()+interval '2 minutes' from consumed on conflict do nothing returning lease_id;";
+          const activate=(l,r,a,u)=>"update mati_proof.lease set state='active',user_id="+q(u)+" where lease_id="+q(l)+" and run_id="+q(r)+" and run_attempt="+a+" and state='reserved' and expires_at>now() returning lease_id;";
+          const claim=(l,r,a)=>"update mati_proof.lease set state='cleaning',epoch=epoch+1,claimed_at=now() where lease_id="+q(l)+" and run_id="+q(r)+" and run_attempt="+a+" and state in ('reserved','active') returning epoch;";
+          const reap=l=>"update mati_proof.lease set state='cleaning',epoch=epoch+1,claimed_at=now() where lease_id="+q(l)+" and ((state in ('reserved','active') and expires_at<=now()) or (state='cleaning' and claimed_at<=now()-interval '30 seconds')) returning epoch;";
+          const close=(l,e)=>"update mati_proof.lease set state='closed',closed_at=now() where lease_id="+q(l)+" and state='cleaning' and epoch="+e+" returning lease_id;";
+          async function main(){
+            sql("create schema mati_proof; revoke all on schema mati_proof from public,anon,authenticated,service_role; create table mati_proof.replay(jti_hash text primary key check(jti_hash ~ '^[0-9a-f]{64}$'), expires_at timestamptz not null); create table mati_proof.lease(lease_id uuid primary key,run_id text not null check(run_id ~ '^[0-9]+$'),run_attempt integer not null check(run_attempt>0),state text not null default 'reserved' check(state in ('reserved','active','cleaning','closed')),user_id uuid unique, expires_at timestamptz not null,epoch integer not null default 0,claimed_at timestamptz,closed_at timestamptz,unique(run_id,run_attempt)); alter table mati_proof.replay enable row level security; alter table mati_proof.lease enable row level security; revoke all on all tables in schema mati_proof from public,anon,authenticated,service_role;");
+            check(sql("select count(*) from unnest(array['anon','authenticated','service_role']) r where has_schema_privilege(r,'mati_proof','USAGE') or has_table_privilege(r,'mati_proof.lease','SELECT') or has_table_privilege(r,'mati_proof.replay','INSERT');")==='0');
+            say('MATI_LEASE_PRIVATE_SCHEMA_PASS');
+            const j=hash(id()), l1=id(), l2=id();
+            const results=await Promise.all([asyncSql(reserve(j,'100',1,l1)),asyncSql(reserve(j,'100',1,l2))]);
+            check(results.filter(Boolean).length===1);
+            const winner=results.find(Boolean);
+            check(sql("select count(*) from mati_proof.replay;")==='1');
+            check(sql("select count(*) from mati_proof.lease;")==='1');
+            check(sql(reserve(j,'101',1,id()))==='');
+            say('MATI_LEASE_DURABLE_REPLAY_RACE_PASS');
+            const sameRun=await Promise.all([asyncSql(reserve(hash(id()),'200',1,id())),asyncSql(reserve(hash(id()),'200',1,id()))]);
+            check(sameRun.filter(Boolean).length===1);
+            say('MATI_LEASE_SINGLE_RUN_RACE_PASS');
+            check(sql(activate(winner,'999',1,id()))==='');
+            check(sql(activate(winner,'100',2,id()))==='');
+            check(sql(activate(winner,'100',1,id()))===winner);
+            check(sql(activate(winner,'100',1,id()))==='');
+            check(sql(claim(winner,'999',1))==='');
+            check(sql(claim(winner,'100',2))==='');
+            check(sql(claim(winner,'100',1))==='1');
+            check(sql(claim(winner,'100',1))==='');
+            check(sql(reap(winner))==='');
+            say('MATI_LEASE_OWNER_AND_TRANSITION_PASS');
+            sql("update mati_proof.lease set claimed_at=now()-interval '31 seconds' where lease_id="+q(winner));
+            const recovered=await Promise.all([asyncSql(reap(winner)),asyncSql(reap(winner))]);
+            check(recovered.filter(Boolean).length===1 && recovered.includes('2'));
+            check(sql(close(winner,1))==='');
+            check(sql(close(winner,2))===winner);
+            check(sql(close(winner,2))==='');
+            check(sql(reserve(hash(id()),'100',1,id()))==='');
+            check(sql(reap(winner))==='');
+            say('MATI_LEASE_RECOVERY_FENCING_TOMBSTONE_PASS');
+            const expired=sameRun.find(Boolean);
+            sql("update mati_proof.lease set expires_at=now()-interval '1 second' where lease_id="+q(expired));
+            check(sql(activate(expired,'200',1,id()))==='');
+            check(sql(reap(expired))==='1');
+            check(sql(close(expired,1))===expired);
+            check(sql("select count(*) from mati_proof.lease where state<>'closed';")==='0');
+            check(sql("select (select count(*) from auth.users)::text || ',' || (select count(*) from auth.sessions)::text;")==='0,0');
+            say('MATI_LEASE_EXPIRY_AND_AUTH_UNCHANGED_PASS');
+            sql('drop schema mati_proof cascade;');
+            check(sql("select count(*) from information_schema.schemata where schema_name='mati_proof';")==='0');
+            say('MATI_LEASE_STATE_QUALIFICATION_PASS');
+          }
+          main().catch(()=>{say('MATI_LEASE_STATE_QUALIFICATION_FAILED');process.exitCode=1;});
+          MATI_JS
+          node --check "$RUNNER_TEMP/mati-lease.mjs"
+          timeout 120 node "$RUNNER_TEMP/mati-lease.mjs" "$RUNNER_TEMP/mati-lease-status.json"
