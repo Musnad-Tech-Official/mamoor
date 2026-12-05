@@ -208,7 +208,12 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "system-images;android-35;google_apis;x86_64"
           test -x "$ANDROID_HOME/emulator/emulator"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
+          ldconfig -p | grep libpulse.so.0
+          "$ANDROID_HOME/emulator/emulator" -version
           "$ANDROID_HOME/emulator/emulator" -accel-check
+          echo MAMOOR_B006_EMULATOR_DEPENDENCIES_PASS
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name mamoor-b006 --package "system-images;android-35;google_apis;x86_64"
       - name: Retrieve and verify previously built synthetic APK
         if: matrix.platform == 'android'
