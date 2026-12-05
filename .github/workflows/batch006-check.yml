@@ -41,3 +41,170 @@ jobs:
           pnpm --filter @mamoor/universal exec expo install --check
           pnpm audit
           echo MAMOOR_BATCH006_PREPARE_PASS
+
+  exports:
+    name: batch006-exports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EXPO_NO_DOTENV: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Verify pinned toolchain and install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/mamoor-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+      - name: Export and verify platform JavaScript bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          test ! -e apps/universal/.env.local
+          for platform in android ios web; do
+            output="$RUNNER_TEMP/mamoor-export-$platform"
+            test ! -e "$output"
+            pnpm --filter @mamoor/universal exec expo export --platform "$platform" --output-dir "$output"
+            python3 - "$output" "$platform" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1]).resolve()
+          platform = sys.argv[2]
+          if platform == 'web':
+              entry = root / 'index.html'
+              bundles = list((root / '_expo' / 'static' / 'js' / 'web').glob('*.js'))
+              assert entry.is_file() and entry.stat().st_size > 0, 'Missing web entry'
+              assert bundles and all(f.stat().st_size > 0 for f in bundles), 'Missing or empty web bundle'
+          else:
+              metadata = json.loads((root / 'metadata.json').read_text())
+              bundle = (root / metadata['fileMetadata'][platform]['bundle']).resolve()
+              assert bundle.is_relative_to(root) and bundle.is_file() and bundle.stat().st_size > 0, 'Missing or empty platform bundle'
+              bundles = [bundle]
+          print('MAMOOR_EXPORT_PASS', platform, 'bundles=', len(bundles), 'bytes=', sum(f.stat().st_size for f in bundles))
+          PY
+          done
+          git diff --exit-code -- pnpm-lock.yaml
+
+  native-probe:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            runner: macos-26
+          - platform: android
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    env:
+      CI: 'true'
+      EXPO_NO_DOTENV: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Stage synthetic runtime probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          test ! -e apps/universal/.env.local
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/mamoor-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          cp apps/universal/tests/native-storage-probe.tsx.txt apps/universal/src/app/index.tsx
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('apps/universal/app.json')
+          d=json.loads(p.read_text())
+          d['expo']['ios']={'bundleIdentifier':'org.mamoor.batch006.storage'}
+          d['expo']['android']={'package':'org.mamoor.batch006.storage'}
+          p.write_text(json.dumps(d))
+          PY
+          pnpm run typecheck
+          pnpm --filter @mamoor/universal exec expo prebuild --platform "${{ matrix.platform }}" --no-install
+      - name: Build and inspect iOS simulator probe
+        if: matrix.platform == 'ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apps/universal/ios
+          pod install
+          workspace="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          test -n "$workspace"
+          derived="$RUNNER_TEMP/mamoor-b006-ios"
+          xcodebuild -workspace "$workspace" -scheme Mamoor -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+          app="$derived/Build/Products/Release-iphonesimulator/Mamoor.app"
+          test -d "$app"
+          runtime="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(r) if x.get("isAvailable") and x["name"].startswith("iOS")))')"
+          type="$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; r=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in r if x["name"]=="iPhone 17 Pro"))')"
+          device="$(xcrun simctl create MamoorB006 "$type" "$runtime")"
+          bundle=org.mamoor.batch006.storage
+          cleanup() {
+            xcrun simctl terminate "$device" "$bundle" >/dev/null 2>&1 || true
+            xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
+            xcrun simctl delete "$device"
+          }
+          trap cleanup EXIT
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          evidence="$RUNNER_TEMP/b006-ios-evidence"
+          mkdir -p "$evidence"
+          for phase in 1 2; do
+            xcrun simctl launch "$device" "$bundle"
+            sleep 12
+            xcrun simctl spawn "$device" launchctl list | grep -F "$bundle"
+            xcrun simctl io "$device" screenshot "$evidence/phase-$phase.png"
+            sips -Z 700 "$evidence/phase-$phase.png" >/dev/null
+            echo "MAMOOR_B006_IOS_IMAGE_${phase}_BEGIN"
+            base64 -i "$evidence/phase-$phase.png" | tr -d '\n'
+            echo
+            echo "MAMOOR_B006_IOS_IMAGE_${phase}_END"
+            xcrun simctl terminate "$device" "$bundle"
+          done
+          echo MAMOOR_B006_IOS_CAPTURED_REVIEW_REQUIRED
+      - name: Build Android synthetic probe
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apps/universal/android
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          mkdir -p "$RUNNER_TEMP/b006-android"
+          cp "$apk" "$RUNNER_TEMP/b006-android/mamoor-b006-storage.apk"
+          sha256sum "$RUNNER_TEMP/b006-android/mamoor-b006-storage.apk"
+          if test -w /dev/kvm; then echo MAMOOR_B006_KVM_AVAILABLE; else echo MAMOOR_B006_KVM_UNAVAILABLE; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.platform == 'android'
+        with:
+          name: mamoor-b006-android-synthetic-storage
+          path: ${{ runner.temp }}/b006-android/mamoor-b006-storage.apk
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.platform == 'ios'
+        with:
+          name: mamoor-b006-ios-synthetic-storage
+          path: ${{ runner.temp }}/b006-ios-evidence/*.png
+          retention-days: 3
