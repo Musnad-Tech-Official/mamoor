@@ -214,7 +214,17 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -version
           "$ANDROID_HOME/emulator/emulator" -accel-check
           echo MAMOOR_B006_EMULATOR_DEPENDENCIES_PASS
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name mamoor-b006 --package "system-images;android-35;google_apis;x86_64"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/b006-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf '%s\n' "ANDROID_USER_HOME=$ANDROID_USER_HOME" "ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME" "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name mamoor-b006 --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-b006.avd"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd
+          test -s "$ANDROID_AVD_HOME/mamoor-b006.ini"
+          test -s "$ANDROID_AVD_HOME/mamoor-b006.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx mamoor-b006
+          echo MAMOOR_B006_AVD_DISCOVERY_PASS
       - name: Retrieve and verify previously built synthetic APK
         if: matrix.platform == 'android'
         shell: bash
