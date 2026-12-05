@@ -1,3 +1,4 @@
+/* global fetch:readonly, URL:readonly, AbortSignal:readonly */
 // MATI actual service adapters. Query port must use bound parameters in production.
 // No deployed entry point. Credentials are supplied only by a trusted server.
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
