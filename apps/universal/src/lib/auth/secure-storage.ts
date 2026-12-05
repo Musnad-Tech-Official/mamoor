@@ -7,7 +7,11 @@ export interface EncryptedKeyValue {
 export const NATIVE_SESSION_KEY = 'mamoor-native-session-v1';
 const CHUNK = 400;
 const LIMIT = 32;
-const keys = new Set([NATIVE_SESSION_KEY, NATIVE_SESSION_KEY + '-code-verifier', NATIVE_SESSION_KEY + '-user']);
+const keys = new Set([
+  NATIVE_SESSION_KEY,
+  NATIVE_SESSION_KEY + '-code-verifier',
+  NATIVE_SESSION_KEY + '-user',
+]);
 
 /** Only one adapter instance may own this fixed storage namespace. */
 export function createSecureSessionStorage(port: EncryptedKeyValue) {
@@ -23,7 +27,10 @@ export function createSecureSessionStorage(port: EncryptedKeyValue) {
   }
   async function clear(key: string) {
     let failed = false;
-    for (const part of [key + '.manifest', ...Array.from({ length: LIMIT }, (_, i) => key + '.part.' + i)]) {
+    for (const part of [
+      key + '.manifest',
+      ...Array.from({ length: LIMIT }, (_, i) => key + '.part.' + i),
+    ]) {
       try {
         await port.removeItem(part);
       } catch {
@@ -44,11 +51,13 @@ export function createSecureSessionStorage(port: EncryptedKeyValue) {
         try {
           const manifest = await port.getItem(key + '.manifest');
           if (manifest === null) return null;
-          if (!/^[1-9][0-9]?$/.test(manifest) || Number(manifest) > LIMIT) throw new Error('Invalid record');
+          if (!/^[1-9][0-9]?$/.test(manifest) || Number(manifest) > LIMIT)
+            throw new Error('Invalid record');
           const parts: string[] = [];
           for (let i = 0; i < Number(manifest); i++) {
             const part = await port.getItem(key + '.part.' + i);
-            if (!part || Array.from(part).length > CHUNK) throw new Error('Invalid record');
+            if (!part || Array.from(part).length > CHUNK)
+              throw new Error('Invalid record');
             parts.push(part);
           }
           return parts.join('');
@@ -72,7 +81,10 @@ export function createSecureSessionStorage(port: EncryptedKeyValue) {
           await clear(key);
           let count = 0;
           for (let i = 0; i < chars.length; i += CHUNK) {
-            await port.setItem(key + '.part.' + count++, chars.slice(i, i + CHUNK).join(''));
+            await port.setItem(
+              key + '.part.' + count++,
+              chars.slice(i, i + CHUNK).join(''),
+            );
           }
           await port.setItem(key + '.manifest', String(count));
         } catch {

@@ -22,11 +22,23 @@ export function createIdentityController(transport: IdentityTransport) {
   let logout: Promise<boolean> | null = null;
   let generation = 0;
   let recoveryRequired = false;
+  let logoutUncertain = false;
+
+  function currentState(): IdentityState {
+    return state;
+  }
 
   function publish(result: IdentityResult) {
-    if (result.kind === 'verified' && UUID.test(result.userId)) {
-      state = Object.freeze({ kind: 'identity-verified', userId: result.userId });
-    } else if (result.kind === 'signed-out') {
+    if (
+      result?.kind === 'verified' &&
+      typeof result.userId === 'string' &&
+      UUID.test(result.userId)
+    ) {
+      state = Object.freeze({
+        kind: 'identity-verified',
+        userId: result.userId,
+      });
+    } else if (result?.kind === 'signed-out') {
       state = Object.freeze({ kind: 'signed-out' });
     } else {
       state = Object.freeze({ kind: 'blocked' });
@@ -34,7 +46,9 @@ export function createIdentityController(transport: IdentityTransport) {
     }
   }
 
-  async function run(operation: () => Promise<IdentityResult>): Promise<boolean> {
+  async function run(
+    operation: () => Promise<IdentityResult>,
+  ): Promise<boolean> {
     if (pending || logout || recoveryRequired) return false;
     const current = ++generation;
     state = Object.freeze({ kind: 'checking' });
@@ -50,7 +64,7 @@ export function createIdentityController(transport: IdentityTransport) {
     pending = work;
     try {
       await work;
-      return current === generation && state.kind === 'identity-verified';
+      return current === generation && currentState().kind === 'identity-verified';
     } finally {
       if (pending === work) pending = null;
     }
@@ -60,13 +74,25 @@ export function createIdentityController(transport: IdentityTransport) {
     state: (): IdentityState => state,
     restore: () => run(() => transport.restore()),
     async signIn(email: string, password: string) {
-      if (state.kind !== 'signed-out' || typeof email !== 'string' || typeof password !== 'string') return false;
+      if (
+        state.kind !== 'signed-out' ||
+        typeof email !== 'string' ||
+        typeof password !== 'string'
+      )
+        return false;
       const normalized = email.trim().toLowerCase();
-      if (normalized.length > 254 || !EMAIL.test(normalized) || !password || password.length > 1024) return false;
+      if (
+        normalized.length > 254 ||
+        !EMAIL.test(normalized) ||
+        !password ||
+        password.length > 1024
+      )
+        return false;
       return run(() => transport.signIn(normalized, password));
     },
     signOut(): Promise<boolean> {
       if (logout) return logout;
+      if (logoutUncertain) return Promise.resolve(false);
       ++generation;
       recoveryRequired = true;
       state = Object.freeze({ kind: 'blocked' });
@@ -74,11 +100,15 @@ export function createIdentityController(transport: IdentityTransport) {
       const work = (async () => {
         if (previous) await previous;
         try {
-          if (!(await transport.signOut())) return false;
+          if (!(await transport.signOut())) {
+            logoutUncertain = true;
+            return false;
+          }
           recoveryRequired = false;
           state = Object.freeze({ kind: 'signed-out' });
           return true;
         } catch {
+          logoutUncertain = true;
           return false;
         }
       })();

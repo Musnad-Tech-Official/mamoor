@@ -24,7 +24,8 @@ jobs:
           export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
           test "$(node --version)" = v22.23.5
           test "$(pnpm --version)" = 11.29.0
-          pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          pnpm install --lockfile-only --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
           echo MAMOOR_BATCH006_LOCK_BEGIN
           git diff --no-ext-diff -- pnpm-lock.yaml
           echo MAMOOR_BATCH006_LOCK_END

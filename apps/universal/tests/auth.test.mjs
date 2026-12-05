@@ -1,36 +1,51 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createIdentityController } from '../src/lib/auth/controller.ts';
-import { createSecureSessionStorage, NATIVE_SESSION_KEY } from '../src/lib/auth/secure-storage.ts';
+import {
+  createSecureSessionStorage,
+  NATIVE_SESSION_KEY,
+} from '../src/lib/auth/secure-storage.ts';
 import { createSdkTransport } from '../src/lib/auth/sdk-transport.ts';
 import { getNativeIdentityController } from '../src/lib/auth/native-session.web.ts';
 
 const userId = '11111111-1111-4111-8111-111111111111';
 const verified = { kind: 'verified', userId };
 const signedOut = { kind: 'signed-out' };
-const base = { restore: async () => signedOut, signIn: async () => verified, signOut: async () => true };
+const base = {
+  restore: async () => signedOut,
+  signIn: async () => verified,
+  signOut: async () => true,
+};
 
 test('initial denial, restoration, normalized sign-in and token-free identity', async () => {
   let called = 0;
-  const c = createIdentityController({ ...base, signIn: async (email, password) => {
-    called++;
-    assert.equal(email, 'test@example.com');
-    assert.equal(password, ' p ');
-    return { ...verified, token: 'not-public', role: 'admin' };
-  } });
+  const c = createIdentityController({
+    ...base,
+    signIn: async (email, password) => {
+      called++;
+      assert.equal(email, 'test@example.com');
+      assert.equal(password, ' p ');
+      return { ...verified, token: 'not-public', role: 'admin' };
+    },
+  });
   assert.equal(c.state().kind, 'blocked');
   assert.equal(await c.signIn('test@example.com', 'p'), false);
   assert.equal(await c.restore(), false);
   assert.equal(c.state().kind, 'signed-out');
   assert.equal(await c.signIn('bad', 'p'), false);
   assert.equal(await c.signIn(' Test@Example.COM ', ' p '), true);
-  assert.deepEqual(c.state(), verified);
+  assert.deepEqual(c.state(), { kind: 'identity-verified', userId });
   assert(Object.isFrozen(c.state()));
   assert.equal(called, 1);
 });
 
 test('provider errors and invalid identity block subsequent operations until confirmed logout', async () => {
-  for (const restore of [async () => ({ kind: 'verified', userId: 'invalid' }), async () => { throw Error('secret'); }]) {
+  for (const restore of [
+    async () => ({ kind: 'verified', userId: 'invalid' }),
+    async () => {
+      throw Error('secret');
+    },
+  ]) {
     const c = createIdentityController({ ...base, restore });
     assert.equal(await c.restore(), false);
     assert.equal(c.state().kind, 'blocked');
@@ -43,7 +58,17 @@ test('provider errors and invalid identity block subsequent operations until con
 test('logout denies immediately, waits for pending sign-in, prevents stale completion', async () => {
   let resolve;
   let count = 0;
-  const c = createIdentityController({ ...base, signIn: () => new Promise(r => { resolve = r; }), signOut: async () => { count++; return true; } });
+  const c = createIdentityController({
+    ...base,
+    signIn: () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+    signOut: async () => {
+      count++;
+      return true;
+    },
+  });
   await c.restore();
   const p = c.signIn('test@example.com', 'p');
   const q = c.signOut();
@@ -58,9 +83,16 @@ test('logout denies immediately, waits for pending sign-in, prevents stale compl
 });
 
 test('uncertain logout remains blocked', async () => {
-  const c = createIdentityController({ ...base, restore: async () => verified, signOut: async () => false });
+  let attempts = 0;
+  const c = createIdentityController({
+    ...base,
+    restore: async () => verified,
+    signOut: async () => ++attempts > 1,
+  });
   assert.equal(await c.restore(), true);
   assert.equal(await c.signOut(), false);
+  assert.equal(await c.signOut(), false);
+  assert.equal(attempts, 1);
   assert.equal(await c.restore(), false);
   assert.equal(await c.signIn('test@example.com', 'p'), false);
   assert.equal(c.state().kind, 'blocked');
@@ -68,10 +100,23 @@ test('uncertain logout remains blocked', async () => {
 
 function memory() {
   const map = new Map();
-  return { map, port: { getItem: async k => map.get(k) ?? null, setItem: async (k,v) => { map.set(k,v); }, removeItem: async k => { map.delete(k); } } };
+  return {
+    map,
+    port: {
+      getItem: async (k) => map.get(k) ?? null,
+      setItem: async (k, v) => {
+        map.set(k, v);
+      },
+      removeItem: async (k) => {
+        map.delete(k);
+      },
+    },
+  };
 }
 test('encrypted port chunk roundtrip, replacement and full deletion', async () => {
-  const m = memory(), s = createSecureSessionStorage(m.port), key = NATIVE_SESSION_KEY;
+  const m = memory(),
+    s = createSecureSessionStorage(m.port),
+    key = NATIVE_SESSION_KEY;
   const value = 'مرحبا🙂'.repeat(500);
   assert.equal(await s.getItem(key), null);
   await s.setItem(key, value);
@@ -84,7 +129,9 @@ test('encrypted port chunk roundtrip, replacement and full deletion', async () =
 });
 
 test('corruption fails closed; no plaintext fallback', async () => {
-  const m = memory(), s = createSecureSessionStorage(m.port), key = NATIVE_SESSION_KEY;
+  const m = memory(),
+    s = createSecureSessionStorage(m.port),
+    key = NATIVE_SESSION_KEY;
   await s.setItem(key, 'a'.repeat(900));
   m.map.delete(key + '.part.1');
   await assert.rejects(s.getItem(key), /read failed/);
@@ -94,8 +141,15 @@ test('corruption fails closed; no plaintext fallback', async () => {
 });
 
 test('partial write never commits manifest; cleanup attempts every owned key', async () => {
-  const m = memory(), key = NATIVE_SESSION_KEY;
-  const s = createSecureSessionStorage({ ...m.port, setItem: async (k,v) => { if (k.endsWith('.part.1')) throw Error('private'); await m.port.setItem(k,v); } });
+  const m = memory(),
+    key = NATIVE_SESSION_KEY;
+  const s = createSecureSessionStorage({
+    ...m.port,
+    setItem: async (k, v) => {
+      if (k.endsWith('.part.1')) throw Error('private');
+      await m.port.setItem(k, v);
+    },
+  });
   await assert.rejects(s.setItem(key, 'a'.repeat(900)), /write failed/);
   assert.equal(m.map.size, 0);
   assert.equal(await createSecureSessionStorage(m.port).getItem(key), null);
@@ -103,20 +157,38 @@ test('partial write never commits manifest; cleanup attempts every owned key', a
 });
 
 test('oversize and delete failure cannot certify storage cleanup', async () => {
-  const m = memory(), key = NATIVE_SESSION_KEY;
+  const m = memory(),
+    key = NATIVE_SESSION_KEY;
   const s = createSecureSessionStorage(m.port);
   await assert.rejects(s.setItem(key, 'x'.repeat(12801)), /size rejected/);
   assert.equal(m.map.size, 0);
-  const bad = createSecureSessionStorage({ ...m.port, removeItem: async k => { if (k.endsWith('.manifest')) throw Error('private'); await m.port.removeItem(k); } });
+  const bad = createSecureSessionStorage({
+    ...m.port,
+    removeItem: async (k) => {
+      if (k.endsWith('.manifest')) throw Error('private');
+      await m.port.removeItem(k);
+    },
+  });
   await assert.rejects(bad.removeItem(key), /unconfirmed/);
   await assert.rejects(bad.getItem(key), /unavailable/);
 });
 
 test('SDK transport verifies remote identity, rejects anonymous/mismatch and clears on logout', async () => {
-  let remote = { id: userId, is_anonymous: false }, cleared = 0;
+  let remote = { id: userId, is_anonymous: false },
+    cleared = 0;
   const session = { user: { id: userId }, access_token: 'fake' };
-  const auth = { signInWithPassword: async () => ({ data: { session }, error: null }), getSession: async () => ({ data: { session }, error: null }), getUser: async () => ({ data: { user: remote }, error: null }), signOut: async o => { assert.deepEqual(o, { scope: 'local' }); return { error: null }; } };
-  const t = createSdkTransport(auth, async () => { cleared++; });
+  const auth = {
+    signInWithPassword: async () => ({ data: { session }, error: null }),
+    getSession: async () => ({ data: { session }, error: null }),
+    getUser: async () => ({ data: { user: remote }, error: null }),
+    signOut: async (o) => {
+      assert.deepEqual(o, { scope: 'local' });
+      return { error: null };
+    },
+  };
+  const t = createSdkTransport(auth, async () => {
+    cleared++;
+  });
   assert.deepEqual(await t.restore(), verified);
   assert.deepEqual(await t.signIn('test@example.com', 'p'), verified);
   remote = { id: 'other', is_anonymous: false };
@@ -125,9 +197,15 @@ test('SDK transport verifies remote identity, rejects anonymous/mismatch and cle
   assert.deepEqual(await t.restore(), { kind: 'unavailable' });
   assert.equal(await t.signOut(), true);
   assert.equal(cleared, 1);
-  const failed = createSdkTransport({ ...auth, signOut: async () => ({ error: 'private' }) }, async () => { cleared++; });
+  const failed = createSdkTransport(
+    { ...auth, signOut: async () => ({ error: 'private' }) },
+    async () => {
+      cleared++;
+    },
+  );
   assert.equal(await failed.signOut(), false);
   assert.equal(cleared, 2);
 });
 
-test('web binding stays disabled', () => assert.equal(getNativeIdentityController(), null));
+test('web binding stays disabled', () =>
+  assert.equal(getNativeIdentityController(), null));
