@@ -1,3 +1,4 @@
+/* global Buffer:readonly, Response:readonly, Request:readonly, structuredClone:readonly */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, randomUUID } from 'node:crypto';
@@ -67,7 +68,7 @@ function harness(){
       assert.equal(input.app_metadata.mati_lease,row.id);
       if(flags.createFails)throw Error('ambiguous');
       user={id:randomUUID(),email:input.email,app_metadata:input.app_metadata};sessions=2;return structuredClone(user);},
-    findExact:async l=>user?(flags.wrongOwner?{...user,app_metadata:{mati_lease:randomUUID(),mati_purpose:'wrong'}}:structuredClone(user)):null,
+    findExact:async()=>user?(flags.wrongOwner?{...user,app_metadata:{mati_lease:randomUUID(),mati_purpose:'wrong'}}:structuredClone(user)):null,
     revokeAll:async(id,email,pw)=>{assert.equal(id,user.id);assert.equal(email,user.email);assert.ok(pw.length>32);events.push('revoke');
       if(flags.revocationFails)throw Error('failed');sessions=0;},
     countSessions:async()=>sessions,
