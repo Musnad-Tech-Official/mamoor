@@ -209,3 +209,31 @@ test('SDK transport verifies remote identity, rejects anonymous/mismatch and cle
 
 test('web binding stays disabled', () =>
   assert.equal(getNativeIdentityController(), null));
+
+test('definitive invalid credentials allow a new attempt; ambiguous login never certifies remote revocation', async () => {
+  let cleanups = 0;
+  const auth = {
+    getSession: async () => ({ data: { session: null }, error: null }),
+    getUser: async () => ({ data: { user: null }, error: null }),
+    signOut: async () => ({ error: null }),
+    signInWithPassword: async () => ({
+      data: { session: null },
+      error: { code: 'invalid_credentials' },
+    }),
+  };
+  const clear = async () => { cleanups++; };
+  const definitive = createIdentityController(createSdkTransport(auth, clear));
+  await definitive.restore();
+  assert.equal(await definitive.signIn('test@example.com', 'p'), false);
+  assert.equal(definitive.state().kind, 'signed-out');
+  const ambiguous = createIdentityController(createSdkTransport({
+    ...auth,
+    signInWithPassword: async () => { throw Error('lost response'); },
+  }, clear));
+  await ambiguous.restore();
+  assert.equal(await ambiguous.signIn('test@example.com', 'p'), false);
+  assert.equal(ambiguous.state().kind, 'blocked');
+  assert.equal(await ambiguous.signOut(), false);
+  assert.equal(ambiguous.state().kind, 'blocked');
+  assert.equal(cleanups, 1);
+});

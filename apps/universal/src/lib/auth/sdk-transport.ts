@@ -18,6 +18,9 @@ export function createSdkTransport(
   clear: () => Promise<void>,
 ): IdentityTransport {
   const unavailable: IdentityResult = Object.freeze({ kind: 'unavailable' });
+  // A lost or ambiguous sign-in response can have created an upstream session.
+  let uncertainSession = false;
+
   async function verify(session: Session | null): Promise<IdentityResult> {
     if (!session) return { kind: 'signed-out' };
     const { data, error } = await auth.getUser();
@@ -32,26 +35,52 @@ export function createSdkTransport(
   }
   return Object.freeze({
     async signIn(email: string, password: string) {
-      const { data, error } = await auth.signInWithPassword({
-        email,
-        password,
-      });
-      if (error || !data.session) return unavailable;
-      return verify(data.session);
+      try {
+        const { data, error } = await auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (
+          error &&
+          typeof error === 'object' &&
+          'code' in error &&
+          error.code === 'invalid_credentials' &&
+          data.session === null
+        ) {
+          const current = await auth.getSession();
+          if (!current.error && !current.data.session)
+            return { kind: 'signed-out' };
+        }
+        if (error || !data.session) {
+          uncertainSession = true;
+          return unavailable;
+        }
+        return verify(data.session);
+      } catch {
+        uncertainSession = true;
+        return unavailable;
+      }
     },
     async restore() {
-      const { data, error } = await auth.getSession();
-      if (error) return unavailable;
-      return verify(data.session);
+      try {
+        const { data, error } = await auth.getSession();
+        if (error) {
+          uncertainSession = true;
+          return unavailable;
+        }
+        return verify(data.session);
+      } catch {
+        uncertainSession = true;
+        return unavailable;
+      }
     },
     async signOut() {
-      let confirmed = false;
       try {
-        confirmed = !(await auth.signOut({ scope: 'local' })).error;
+        const { error } = await auth.signOut({ scope: 'local' });
+        return !error && !uncertainSession;
       } finally {
         await clear();
       }
-      return confirmed;
     },
   });
 }
