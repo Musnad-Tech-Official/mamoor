@@ -2,7 +2,7 @@
 
 - Product: Mamoor (معمور)
 - Repository: Musnad-Tech-Official/mamoor
-- Framework: ACES V2 (effective only after verified activation in canonical FRAMEWORK_STATE and PROJECT_STATE; historical baseline and bootstrap: ACES V1)
+- Framework: ACES V3 (MIG-002 target; effective only after verified activation in canonical FRAMEWORK_STATE and PROJECT_STATE; historical baseline and bootstrap: ACES V1; prior operational adoption: ACES V2 / MIG-001)
 - Scope: MVP for mosque and Quran circle management across Android, iOS, and web
 - Approved system baseline: BASELINE-001 v1.0 (documentary G2)
 - Bootstrap task: TASK-003 v1.0; work package WP-001; milestone MS-001
@@ -11,7 +11,7 @@
 
 The restricted Google Drive engineering workspace is canonical. Authorized project participants must locate PROJECT_INDEX for the document map, PROJECT_STATE for current state, FRAMEWORK_INDEX for the applicable framework, QGR-001 for approved source revisions and gate evidence, and TASK_REGISTER for the exact approved task contract. DECISION_LOG and APPROVAL_REGISTER establish decisions and scoped authority. Read applicable WORKING_PREFERENCES, CORRECTIVE_ACTIONS, BATCH_REGISTER and ENVIRONMENT_READINESS_MATRIX before proposing or executing work; resolve exact private references only in the authorized Drive workspace.
 
-The [baseline manifest](BASELINE_MANIFEST.json) contains public-safe logical identifiers and approved semantic versions. Corresponding private Drive document IDs and links remain in the authoritative records; they are intentionally not published here. Historical approved baseline and current operational revisions are different. The manifest framework.version records the historical approval framework; framework.active_version identifies the target operating release after canonical activation (MIG-001). Never infer activation or authorization from the manifest. Resolve the exact source and approved revision before use. If the required source cannot be accessed or reconciled, stop affected work and report the blocker.
+The [baseline manifest](BASELINE_MANIFEST.json) contains public-safe logical identifiers and approved semantic versions. Corresponding private Drive document IDs and links remain in the authoritative records; they are intentionally not published here. Historical approved baseline and current operational revisions are different. The manifest framework.version records the historical approval framework; framework.active_version identifies the target operating release after canonical activation (MIG-002). Never infer activation or authorization from the manifest. Resolve the exact source and approved revision before use. If the required source cannot be accessed or reconciled, stop affected work and report the blocker. For a suspended batch, preserve original contracts, evidence and branch; resolve baseline drift and obtain renewed scoped authority under the active release before any resumption. Apply HUMAN_INTERVENTION when a human-only action is necessary; no inference of permission from confirmation.
 
 ## Boundaries
 
