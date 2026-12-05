@@ -280,6 +280,7 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
   };
   const calls = [];
   const logoutDiagnostics = [];
+  const storageCalls = [];
   const fetch = async (input, options) => {
     const url = new URL(input);
     assert.equal(url.origin, origin);
@@ -330,7 +331,11 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
       {
         global: { fetch },
         auth: {
-          storage,
+          storage: {
+            getItem: (key) => { storageCalls.push(['get', key]); return storage.getItem(key); },
+            setItem: (key, value) => { storageCalls.push(['set', key]); return storage.setItem(key, value); },
+            removeItem: (key) => { storageCalls.push(['remove', key]); return storage.removeItem(key); },
+          },
           storageKey: NATIVE_SESSION_KEY,
           persistSession: true,
           autoRefreshToken: false,
@@ -377,7 +382,7 @@ test('actual pinned Supabase SDK with isolated synthetic HTTP and storage', asyn
   const restored = make();
   assert.equal(await restored.restore(), true);
   assert.deepEqual(restored.state(), { kind: 'identity-verified', userId });
-  assert.equal(await restored.signOut(), true, JSON.stringify({ calls, logoutDiagnostics }));
+  assert.equal(await restored.signOut(), true, JSON.stringify({ calls, logoutDiagnostics, storageCalls }));
   assert.equal(m.map.size, 0);
   const after = make();
   await after.restore();
