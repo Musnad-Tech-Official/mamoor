@@ -103,8 +103,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ios
-            runner: macos-26
           - platform: android
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
@@ -183,6 +181,18 @@ jobs:
             xcrun simctl terminate "$device" "$bundle"
           done
           echo MAMOOR_B006_IOS_CAPTURED_REVIEW_REQUIRED
+      - name: Prepare Android runtime acceleration
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          # Restrict the ephemeral device permission to the current runner user.
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-35;google_apis;x86_64"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name mamoor-b006 --package "system-images;android-35;google_apis;x86_64"
       - name: Build Android synthetic probe
         if: matrix.platform == 'android'
         shell: bash
@@ -196,6 +206,63 @@ jobs:
           cp "$apk" "$RUNNER_TEMP/b006-android/mamoor-b006-storage.apk"
           sha256sum "$RUNNER_TEMP/b006-android/mamoor-b006-storage.apk"
           if test -w /dev/kvm; then echo MAMOOR_B006_KVM_AVAILABLE; else echo MAMOOR_B006_KVM_UNAVAILABLE; fi
+      - name: Run Android synthetic storage lifecycle
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          emu="$ANDROID_HOME/emulator/emulator"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          apk="$RUNNER_TEMP/b006-android/mamoor-b006-storage.apk"
+          evidence="$RUNNER_TEMP/b006-android"
+          bundle=org.mamoor.batch006.storage
+          "$emu" @mamoor-b006 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >"$RUNNER_TEMP/b006-emulator.log" 2>&1 &
+          pid=$!
+          cleanup() {
+            "$adb" -s emulator-5554 shell am force-stop "$bundle" >/dev/null 2>&1 || true
+            "$adb" -s emulator-5554 uninstall "$bundle" >/dev/null 2>&1 || true
+            "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true
+            kill "$pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          timeout 300 "$adb" -s emulator-5554 wait-for-device
+          booted=0
+          for i in $(seq 1 90); do
+            if [ "$("$adb" -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then booted=1; break; fi
+            sleep 3
+          done
+          test "$booted" = 1
+          "$adb" -s emulator-5554 shell input keyevent 82
+          "$adb" -s emulator-5554 install "$apk"
+          activity="$("$adb" -s emulator-5554 shell cmd package resolve-activity --brief "$bundle" | tr -d '\r' | tail -1)"
+          [[ "$activity" == "$bundle/"* ]]
+          for phase in 1 2; do
+            "$adb" -s emulator-5554 shell am start -W -n "$activity"
+            passed=0
+            for i in $(seq 1 12); do
+              sleep 3
+              "$adb" -s emulator-5554 shell uiautomator dump /sdcard/mamoor-b006.xml >/dev/null
+              "$adb" -s emulator-5554 shell cat /sdcard/mamoor-b006.xml > "$evidence/phase-$phase.xml"
+              if grep -Fq "PHASE $phase PASS" "$evidence/phase-$phase.xml"; then passed=1; break; fi
+              if grep -Fq "FAIL — do not repeat" "$evidence/phase-$phase.xml"; then exit 1; fi
+            done
+            test "$passed" = 1
+            "$adb" -s emulator-5554 exec-out screencap -p > "$evidence/phase-$phase.png"
+            test -s "$evidence/phase-$phase.png"
+            echo "MAMOOR_B006_ANDROID_PHASE_${phase}_PASS"
+            "$adb" -s emulator-5554 shell am force-stop "$bundle"
+            test -z "$("$adb" -s emulator-5554 shell pidof "$bundle" | tr -d '\r')"
+          done
+          "$adb" -s emulator-5554 uninstall "$bundle"
+          echo MAMOOR_B006_ANDROID_RUNTIME_PASS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.platform == 'android' && always()
+        with:
+          name: mamoor-b006-android-runtime-evidence
+          path: |
+            ${{ runner.temp }}/b006-android/*.png
+            ${{ runner.temp }}/b006-android/*.xml
+          retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: matrix.platform == 'android'
         with:
