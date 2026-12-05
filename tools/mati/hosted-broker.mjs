@@ -22,7 +22,7 @@ function b64url(s) {
 const json = s => JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b64url(s)));
 function validatePolicy(p) {
   must(p && typeof p.repository==='string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.repository));
-  must(DECIMAL.test(p.repositoryId) && DECIMAL.test(p.ownerId) && SHA.test(p.workflowSha));
+  must(typeof p.repositoryId==='string' && typeof p.ownerId==='string' && typeof p.workflowSha==='string' && DECIMAL.test(p.repositoryId) && DECIMAL.test(p.ownerId) && SHA.test(p.workflowSha));
   must(typeof p.ref==='string' && /^refs\/heads\/[A-Za-z0-9_.\/-]+$/.test(p.ref));
   must(typeof p.workflowPath==='string' && /^\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/.test(p.workflowPath));
   must(typeof p.audience==='string' && /^urn:mamoor:mati:hosted:[a-z0-9-]+$/.test(p.audience));
@@ -92,6 +92,7 @@ function response(status,body) {
 // activate(lease,userId) CAS before expiry; uncertain(lease) retains quarantine;
 // claimForRun(identity) atomically consumes replay and claims owned lease;
 // claimExpired() claims one expired/interrupted lease; isCurrent(lease) validates epoch;
+// recordFound(lease,userId) CAS persists discovered identity before provider mutations;
 // defer(lease) retains unresolved lease; close(lease) CAS and retains tombstone.
 // All persisted records are synthetic identifiers only, never passwords or bearer tokens.
 // An ambiguous create with no matching user MUST NOT close or reissue automatically.
@@ -130,6 +131,11 @@ export function createBroker({verifyIdentity,state,auth}) {
         return true;
       }
       const uid=owned(found,lease);
+      if(!lease.userId) {
+        const recorded=await state.recordFound(lease,uid);
+        must(recorded && recorded.id===lease.id && recorded.epoch===lease.epoch && recorded.userId===uid);
+        lease=recorded;
+      }
       must(await state.isCurrent(lease));
       await auth.revokeAll(uid,emailFor(lease.id),password());
       must(await auth.countSessions(uid)===0);
