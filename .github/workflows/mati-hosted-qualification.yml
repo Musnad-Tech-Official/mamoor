@@ -1,0 +1,212 @@
+name: MATI - exact hosted Auth qualification
+# Temporary, reviewed exact-SHA policy. Initial push does not issue a fixture.
+on:
+  push:
+    branches: ['batch/EXEC-BATCH-006']
+    paths:
+      - '.github/workflows/mati-hosted-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  hosted-proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [normal, orphan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Gate initial run and restrict exact repository and ref
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          test "$REPO" = Musnad-Tech-Official/mamoor
+          test "$REF" = refs/heads/batch/EXEC-BATCH-006
+          if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            echo MATI_HOSTED_INITIAL_GATE_NO_NETWORK
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Install frozen dependencies without privileged credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          test "$(node --version)" = v22.23.5
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+      - name: Execute signed hosted qualification
+        shell: bash
+        env:
+          MATI_MODE: ${{ matrix.mode }}
+          B006_AUTH_URL: 'https://nachwujhjnueykcvzeiu.supabase.co'
+          B006_AUTH_PUBLISHABLE_KEY: 'sb_publishable_J6BLpQXbjt2DzaK7oHbHiQ_AxCxkxnM'
+        run: |
+          set -euo pipefail
+          trap 'rm -f apps/universal/tests/.mati-hosted-probe.mjs' EXIT
+          cat > apps/universal/tests/.mati-hosted-probe.mjs <<'MATI_JS'
+          import { randomBytes } from 'node:crypto';
+          import { createClient } from '@supabase/supabase-js';
+          import { parseSupabaseEnv } from '../../../packages/config/src/env.ts';
+          import { createIdentityController } from '../src/lib/auth/controller.ts';
+          import { createSecureSessionStorage, NATIVE_SESSION_KEY, NATIVE_STORAGE_KEYS } from '../src/lib/auth/secure-storage.ts';
+          import { createSdkTransport } from '../src/lib/auth/sdk-transport.ts';
+          
+          const say = (s) => process.stdout.write(s + '\n');
+          // The only emitted values are fixed stage markers, never provider responses.
+          for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace']) console[name] = () => {};
+          const config = parseSupabaseEnv(process.env.B006_AUTH_URL, process.env.B006_AUTH_PUBLISHABLE_KEY);
+          const origin = 'https://mamoor-mati-broker-dev.musnadtech-hq.workers.dev';
+          const audience = 'urn:mamoor:mati:hosted:qualification';
+          let email, password, expected;
+          let requestMayHaveIssued = false;
+          const orphan = process.env.MATI_MODE === 'orphan';
+          async function githubToken() {
+            const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            requireCheck(url.protocol === 'https:' && url.hostname.endsWith('.actions.githubusercontent.com'));
+            url.searchParams.set('audience', audience);
+            const r = await fetch(url, {
+              headers: { Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+              redirect: 'error', signal: AbortSignal.timeout(10000),
+            });
+            requireCheck(r.ok);
+            const result = await r.json();
+            requireCheck(typeof result.value === 'string' && result.value.length < 16000);
+            return result.value;
+          }
+          async function broker(path) {
+            requireCheck(['/issue', '/cleanup'].includes(path));
+            return fetch(origin + path, {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + await githubToken() },
+              redirect: 'error', signal: AbortSignal.timeout(45000),
+            });
+          }
+          const map = new Map();
+          const port = {
+            getItem: async (key) => map.get(key) ?? null,
+            setItem: async (key, value) => { map.set(key, value); },
+            removeItem: async (key) => { map.delete(key); },
+          };
+          let current;
+          let logoutAttempted = false;
+          let started = false;
+          function requireCheck(condition) {
+            if (!condition) throw Error('check failed');
+          }
+          function make() {
+            const storage = createSecureSessionStorage(port);
+            const client = createClient(config.url, config.publishableKey, {
+              global: {
+                fetch: async (input, init) => {
+                  const url = new URL(typeof input === 'string' ? input : input.url);
+                  const method = init?.method ?? 'GET';
+                  const allowed =
+                    (method === 'GET' && url.pathname === '/auth/v1/user' && !url.search) ||
+                    (method === 'POST' && url.pathname === '/auth/v1/token' &&
+                      ['password', 'refresh_token'].includes(url.searchParams.get('grant_type')) && [...url.searchParams].length === 1) ||
+                    (method === 'POST' && url.pathname === '/auth/v1/logout' &&
+                      url.searchParams.get('scope') === 'local' && [...url.searchParams].length === 1);
+                  requireCheck(url.origin === config.url && allowed);
+                  return fetch(input, { ...init, redirect: 'error', signal: AbortSignal.timeout(20000) });
+                },
+              },
+              auth: {
+                storage, storageKey: NATIVE_SESSION_KEY, persistSession: true,
+                autoRefreshToken: false, detectSessionInUrl: false, flowType: 'pkce',
+              },
+            });
+            return createIdentityController(createSdkTransport(client.auth, async () => {
+              let failed = false;
+              for (const key of NATIVE_STORAGE_KEYS) {
+                try { await storage.removeItem(key); } catch { failed = true; }
+              }
+              requireCheck(!failed);
+            }));
+          }
+          function isIdentity(c) {
+            const state = c.state();
+            return state.kind === 'identity-verified' && state.userId === expected &&
+              Object.keys(state).sort().join(',') === 'kind,userId' && Object.isFrozen(state);
+          }
+          try {
+            requireCheck(config && config.url === 'https://nachwujhjnueykcvzeiu.supabase.co');
+            requireCheck(['normal', 'orphan'].includes(process.env.MATI_MODE));
+            requestMayHaveIssued = true;
+            const issued = await broker('/issue');
+            requireCheck(issued.status === 201);
+            const fixture = await issued.json();
+            email = fixture.email;
+            password = fixture.password;
+            expected = fixture.userId;
+            requireCheck(/^mati-[0-9a-f-]{36}@example\.com$/.test(email ?? ''));
+            say('MATI_HOSTED_ISSUE_PASS');
+            requireCheck(config && password && password.length >= 16 && password.length <= 128 &&
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(expected ?? ''));
+            requireCheck(new URL(config.url).origin === config.url);
+            current = make();
+            requireCheck(!await current.restore() && current.state().kind === 'signed-out');
+            const wrong = randomBytes(24).toString('hex');
+            requireCheck(wrong !== password);
+            started = true;
+            requireCheck(!await current.signIn(email, wrong) && current.state().kind === 'signed-out' && map.size === 0);
+            say('B006_LIVE_INVALID_CREDENTIALS_PASS');
+            requireCheck(await current.signIn(email, password) && isIdentity(current) && map.size > 0);
+            say('B006_LIVE_SIGN_IN_PASS');
+            current = make();
+            requireCheck(await current.restore() && isIdentity(current));
+            say('B006_LIVE_RESTORE_PASS');
+            requireCheck(await current.restore() && isIdentity(current));
+            say('B006_LIVE_REVALIDATE_PASS');
+            if (orphan) {
+              // Deliberate job interruption after verified sign-in. Only the due scheduler
+              // may clean this fixture. No token, account identifier or password is logged.
+              say('MATI_HOSTED_ORPHAN_INTENTIONAL_FAILURE');
+              process.exit(73);
+            }
+            logoutAttempted = true;
+            const logout = current.signOut();
+            requireCheck(current.state().kind === 'blocked');
+            requireCheck(await logout && current.state().kind === 'signed-out' && map.size === 0);
+            const after = make();
+            requireCheck(!await after.restore() && after.state().kind === 'signed-out' && map.size === 0);
+            say('B006_LIVE_LOGOUT_AND_LOCAL_CLEANUP_PASS');
+            say('B006_LIVE_AUTH_PASS_SERVER_CLEANUP_READBACK_REQUIRED');
+          } catch {
+            if (started && current && !logoutAttempted) {
+              logoutAttempted = true;
+              try {
+                say(await current.signOut() ? 'B006_LIVE_FAILURE_CLEANUP_REPORTED' : 'B006_LIVE_FAILURE_CLEANUP_UNCONFIRMED');
+              } catch { say('B006_LIVE_FAILURE_CLEANUP_UNCONFIRMED'); }
+            }
+            say('B006_LIVE_AUTH_FAILED_STOP_NO_RETRY');
+            process.exitCode = 1;
+          } finally {
+            if (requestMayHaveIssued) {
+              try {
+                const response = await broker('/cleanup');
+                requireCheck(response.status === 200);
+                say('MATI_HOSTED_CLEANUP_PASS_READBACK_REQUIRED');
+              } catch {
+                say('MATI_HOSTED_CLEANUP_PENDING');
+                process.exitCode = 1;
+              }
+            }
+          }
+          MATI_JS
+          node --check apps/universal/tests/.mati-hosted-probe.mjs
+          timeout 240 node --experimental-strip-types apps/universal/tests/.mati-hosted-probe.mjs
