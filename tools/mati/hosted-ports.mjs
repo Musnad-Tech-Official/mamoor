@@ -167,8 +167,8 @@ export function createAuthPort({
     // Read-only, exact deterministic synthetic email, persisted ID or ownership marker.
     // A changed email/metadata or duplicate match fails closed rather than deleting it.
     const rows = await query(
-      "SELECT id::text,email,raw_app_meta_data AS app_metadata FROM auth.users WHERE lower(email)=$1 OR id=$2::uuid OR raw_app_meta_data->>'mati_lease'=$3 LIMIT 2",
-      [emailFor(l.id), l.userId ?? null, l.id],
+      'SELECT id,email,app_metadata FROM mati_private.find_owned_fixture($1::uuid)',
+      [l.id],
     );
     check(Array.isArray(rows) && rows.length <= 1);
     if (rows.length === 0) return null;
@@ -182,7 +182,7 @@ export function createAuthPort({
   async function countSessions(id) {
     check(UUID.test(id));
     const r = await query(
-      'SELECT count(*)::text AS n FROM auth.sessions WHERE user_id=$1::uuid',
+      'SELECT n FROM mati_private.count_owned_sessions($1::uuid)',
       [id],
     );
     check(r.length === 1 && /^[0-9]+$/.test(r[0].n));
