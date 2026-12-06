@@ -11,7 +11,10 @@ import { createBroker } from './hosted-broker.mjs';
 import { createStatePort, createAuthPort } from './hosted-ports.mjs';
 import { createBoundQuery } from './hosted-query.mjs';
 import { createScheduledWorker } from './hosted-worker.mjs';
-import { createBrokerRuntime, createSchedulerRuntime } from './hosted-runtime.mjs';
+import {
+  createBrokerRuntime,
+  createSchedulerRuntime,
+} from './hosted-runtime.mjs';
 
 const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const db = new URL(status.DB_URL),
@@ -399,7 +402,8 @@ async function proveRuntime() {
       ref_type: 'branch',
       event_name: 'push',
       runner_environment: 'github-hosted',
-      workflow_ref: policy.repository + '/' + policy.workflowPath + '@' + policy.ref,
+      workflow_ref:
+        policy.repository + '/' + policy.workflowPath + '@' + policy.ref,
       workflow_sha: policy.workflowSha,
       sha: policy.workflowSha,
       sub: 'repo:' + policy.repository + ':ref:' + policy.ref,
@@ -416,7 +420,9 @@ async function proveRuntime() {
     return (
       unsigned +
       '.' +
-      sign('RSA-SHA256', Buffer.from(unsigned), privateKey).toString('base64url')
+      sign('RSA-SHA256', Buffer.from(unsigned), privateKey).toString(
+        'base64url',
+      )
     );
   };
   let opened = 0;
@@ -474,7 +480,10 @@ async function proveRuntime() {
       }),
     );
   assert.equal((await invoke(runtime, '/issue', 'bad')).status, 401);
-  assert.equal((await invoke(runtime, '/issue', mint({ aud: 'bad' }))).status, 401);
+  assert.equal(
+    (await invoke(runtime, '/issue', mint({ aud: 'bad' }))).status,
+    401,
+  );
   assert.equal((await invoke(runtime, '/internal', mint())).status, 400);
   assert.equal(
     (await invoke(runtime, '/issue', mint(), 'https://foreign.invalid')).status,
