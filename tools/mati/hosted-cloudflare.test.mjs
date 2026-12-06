@@ -151,10 +151,7 @@ test('wrong role and failed connection are closed without secret errors', async 
       },
     });
     await assert.rejects(
-      worker.scheduled(
-        { cron: '* * * * *' },
-        { MATI_SCHEDULER_DB: binding },
-      ),
+      worker.scheduled({ cron: '* * * * *' }, { MATI_SCHEDULER_DB: binding }),
       /^Error: MATI provider rejected$/,
     );
     assert.equal(f.seen.opened, 1);
