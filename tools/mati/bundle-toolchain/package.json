@@ -1,0 +1,8 @@
+{
+  "name": "mati-bundle-toolchain",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@esbuild/linux-x64": "0.28.2"
+  }
+}
