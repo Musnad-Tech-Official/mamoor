@@ -91,9 +91,30 @@ const client = postgres(status.DB_URL, {
   debug: false,
 });
 const query = createBoundQuery(client);
-const state = createStatePort(query);
+const rolePassword = randomUUID() + randomUUID();
+const restrictedUrl = new URL(status.DB_URL);
+restrictedUrl.username = 'mati_broker';
+restrictedUrl.password = rolePassword;
+const restrictedClient = postgres(restrictedUrl.href, {
+  max: 2,
+  prepare: false,
+  connect_timeout: 10,
+  idle_timeout: 10,
+  connection: { statement_timeout: 10000, application_name: 'mati-broker-proof' },
+  onnotice: () => {},
+  debug: false,
+});
+let restrictedClosed = false;
+async function closeRestricted() {
+  if (!restrictedClosed) {
+    await restrictedClient.end({ timeout: 5 });
+    restrictedClosed = true;
+  }
+}
+const restrictedQuery = createBoundQuery(restrictedClient);
+const state = createStatePort(restrictedQuery);
 const auth = createAuthPort({
-  query,
+  query: restrictedQuery,
   origin,
   expectedOrigin: origin,
   adminKey,
@@ -178,8 +199,38 @@ async function main() {
   await psql(
     readFileSync(new URL('./hosted-state.sql', import.meta.url), 'utf8'),
   );
+  await psql(
+    readFileSync(new URL('./hosted-role.sql', import.meta.url), 'utf8'),
+  );
+  await psql('ALTER ROLE mati_broker LOGIN PASSWORD $1;', [rolePassword]);
+  const [role] = await restrictedQuery(
+    'SELECT session_user AS login, current_user AS effective',
+  );
+  assert.equal(role.login, 'mati_broker');
+  assert.equal(role.effective, 'mati_broker');
+  const [roleFlags] = await query(
+    "SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,rolinherit FROM pg_roles WHERE rolname='mati_broker'",
+  );
+  assert.ok(Object.values(roleFlags).every((value) => value === false));
+  const [deniedPrivileges] = await restrictedQuery(
+    "SELECT has_table_privilege('auth.users','SELECT') AS users_read, has_table_privilege('auth.sessions','SELECT') AS sessions_read, has_table_privilege('auth.users','UPDATE') AS users_write, has_table_privilege('auth.sessions','DELETE') AS sessions_write, has_table_privilege('mati_private.control','UPDATE') AS enable_issue, has_table_privilege('mati_private.replay','DELETE') AS replay_delete, has_table_privilege('mati_private.lease','DELETE') AS lease_delete, has_schema_privilege('public','CREATE') AS public_create",
+  );
+  assert.ok(Object.values(deniedPrivileges).every((value) => value === false));
+  for (const [statement, args] of [
+    ['SELECT id FROM auth.users LIMIT 1', []],
+    ['SELECT user_id FROM auth.sessions LIMIT 1', []],
+    ['UPDATE mati_private.control SET issue_enabled=true', []],
+    ['SELECT * FROM mati_private.find_owned_fixture($1::uuid)', [randomUUID()]],
+    ['SELECT * FROM mati_private.count_owned_sessions($1::uuid)', [randomUUID()]],
+  ]) {
+    await assert.rejects(
+      restrictedQuery(statement, args),
+      /^Error: MATI database query rejected$/,
+    );
+  }
+  say('MATI_RESTRICTED_DB_ROLE_NEGATIVE_PASS');
   const [priv] = await query(
-    "SELECT count(*)::text AS n FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_schema_privilege(r,'mati_private','USAGE') OR has_table_privilege(r,'mati_private.lease','SELECT') OR has_table_privilege(r,'mati_private.replay','INSERT')",
+    "SELECT count(*)::text AS n FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_schema_privilege(r,'mati_private','USAGE') OR has_table_privilege(r,'mati_private.lease','SELECT') OR has_table_privilege(r,'mati_private.replay','INSERT') OR has_function_privilege(r,'mati_private.find_owned_fixture(uuid)','EXECUTE') OR has_function_privilege(r,'mati_private.count_owned_sessions(uuid)','EXECUTE')",
   );
   assert.equal(priv.n, '0');
   assert.equal((await call(broker, '/issue', identity('99'))).status, 409);
@@ -274,7 +325,12 @@ async function main() {
   assert.equal((await call(broker, '/cleanup', identity('400'))).status, 200);
   assert.deepEqual(await counts(), ['0', '0']);
   assert.equal(await open(), '0');
-  await psql('DROP SCHEMA mati_private CASCADE;');
+  await closeRestricted();
+  await psql('DROP SCHEMA mati_private CASCADE; DROP ROLE mati_broker;');
+  const [removedRole] = await query(
+    "SELECT count(*)::text AS n FROM pg_roles WHERE rolname='mati_broker'",
+  );
+  assert.equal(removedRole.n, '0');
   const [schema] = await query(
     "SELECT count(*)::text AS n FROM information_schema.schemata WHERE schema_name='mati_private'",
   );
@@ -289,6 +345,7 @@ main()
   })
   .finally(async () => {
     try {
+      await closeRestricted();
       await client.end({ timeout: 5 });
     } catch {
       say('MATI_DRIVER_CLOSE_FAILED');
