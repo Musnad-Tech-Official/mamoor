@@ -7,6 +7,7 @@ on:
       - 'tools/mati/hosted-*.mjs'
       - 'tools/mati/hosted-*.sql'
       - 'tools/mati/driver/**'
+      - 'tools/mati/cloudflare-driver/**'
       - '.github/workflows/mati-ports-qualification.yml'
 permissions:
   contents: read
@@ -47,6 +48,17 @@ jobs:
             echo MATI_DRIVER_LOCK_BEGIN
             cat package-lock.json
             echo MATI_DRIVER_LOCK_END
+          )
+          candidate="$RUNNER_TEMP/mati-cloudflare-driver"
+          mkdir "$candidate"
+          cp "$GITHUB_WORKSPACE/tools/mati/cloudflare-driver/package.json" "$candidate/package.json"
+          (
+            cd "$candidate"
+            npm install --package-lock-only --ignore-scripts --no-fund --no-audit
+            echo MATI_CLOUDFLARE_LOCK_BEGIN
+            cat package-lock.json
+            echo MATI_CLOUDFLARE_LOCK_END
+            npm audit --audit-level=moderate
           )
           echo MATI_TOOLCHAIN_PASS
       - name: Verify local actual broker adapters
