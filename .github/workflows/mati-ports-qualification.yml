@@ -103,4 +103,4 @@ jobs:
           node --check tools/mati/hosted-worker.mjs
           node --check tools/mati/hosted-runtime.mjs
           node --test tools/mati/hosted-cloudflare.test.mjs
-          timeout 240 node tools/mati/hosted-ports.test.mjs "$RUNNER_TEMP/mati-ports-status.json" "$RUNNER_TEMP/mati-driver"
+          timeout 240 node tools/mati/hosted-ports.test.mjs "$RUNNER_TEMP/mati-ports-status.json" "$RUNNER_TEMP/mati-driver" "$RUNNER_TEMP/mati-cloudflare-driver"
