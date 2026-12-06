@@ -34,6 +34,19 @@ jobs:
           echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
           docker info >/dev/null
           command -v psql >/dev/null
+          driver="$RUNNER_TEMP/mati-driver"
+          mkdir "$driver"
+          printf '%s\n' '{"name":"mati-driver-proof","private":true,"version":"0.0.0","dependencies":{"postgres":"4.1.1"}}' > "$driver/package.json"
+          (
+            cd "$driver"
+            npm install --package-lock-only --ignore-scripts --no-fund
+            node -e 'const l=require("./package-lock.json"); const p=l.packages["node_modules/postgres"]; if(p.version!=="4.1.1"||!p.integrity?.startsWith("sha512-")||!p.resolved?.startsWith("https://registry.npmjs.org/postgres/")) process.exit(1);'
+            npm ci --ignore-scripts --no-fund
+            npm audit --audit-level=moderate
+            echo MATI_DRIVER_LOCK_BEGIN
+            cat package-lock.json
+            echo MATI_DRIVER_LOCK_END
+          )
           echo MATI_TOOLCHAIN_PASS
       - name: Verify local actual broker adapters
         shell: bash
@@ -71,4 +84,5 @@ jobs:
           cd "$repo"
           node --check tools/mati/hosted-ports.mjs
           node --check tools/mati/hosted-ports.test.mjs
-          timeout 240 node tools/mati/hosted-ports.test.mjs "$RUNNER_TEMP/mati-ports-status.json"
+          node --check tools/mati/hosted-query.mjs
+          timeout 240 node tools/mati/hosted-ports.test.mjs "$RUNNER_TEMP/mati-ports-status.json" "$RUNNER_TEMP/mati-driver"
