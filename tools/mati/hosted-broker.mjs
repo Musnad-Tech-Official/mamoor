@@ -345,5 +345,24 @@ export function createBroker({ verifyIdentity, state, auth }) {
     if (!lease) return 'idle';
     return (await clean(lease)) ? 'cleaned' : 'pending';
   }
-  return Object.freeze({ handle, reapOne });
+  // Separate scheduler endpoint. Never route ordinary GitHub credentials here.
+  async function handleScheduled(req) {
+    try {
+      if (req.method !== 'POST') return response(405, { status: 'denied' });
+      const url = new URL(req.url);
+      if (url.pathname !== '/reap' || url.search || req.body !== null)
+        return response(400, { status: 'denied' });
+      const header = req.headers.get('Authorization') || '';
+      if (!/^Bearer [0-9a-f]{64}$/.test(header))
+        return response(401, { status: 'denied' });
+      const lease = await state.claimScheduled(await hash(header.slice(7)));
+      if (!lease) return response(409, { status: 'denied' });
+      return (await clean(lease))
+        ? response(200, { status: 'cleaned' })
+        : response(503, { status: 'pending' });
+    } catch {
+      return response(503, { status: 'pending' });
+    }
+  }
+  return Object.freeze({ handle, reapOne, handleScheduled });
 }
