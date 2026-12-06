@@ -1,4 +1,4 @@
-/* global URL:readonly, Request:readonly, Response:readonly, fetch:readonly */
+/* global URL:readonly, Response:readonly, fetch:readonly */
 // Provider-neutral composition. The deployer supplies trusted connection
 // factories and immutable origins; no environment or caller-controlled SQL.
 import { createBroker, createGitHubVerifier } from './hosted-broker.mjs';
