@@ -31,7 +31,13 @@ jobs:
           echo MAMOOR_BATCH006_LOCK_END
           sha256sum pnpm-lock.yaml
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          pnpm run format:check
+          if ! pnpm run format:check; then
+            echo MATI_FORMATTED_BEGIN
+            pnpm exec prettier tools/mati/hosted-ports.test.mjs | base64 -w0
+            echo
+            echo MATI_FORMATTED_END
+            exit 1
+          fi
           git diff --exit-code
           echo MAMOOR_BATCH006_FORMAT_CHECK_PASS
           pnpm run typecheck
