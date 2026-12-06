@@ -15,6 +15,10 @@ import {
   createBrokerRuntime,
   createSchedulerRuntime,
 } from './hosted-runtime.mjs';
+import {
+  createCloudflareBroker,
+  createCloudflareScheduler,
+} from './hosted-cloudflare.mjs';
 
 const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const db = new URL(status.DB_URL),
@@ -97,6 +101,8 @@ const requireDriver = createRequire(process.argv[3] + '/package.json');
 const { default: postgres } = await import(
   pathToFileURL(requireDriver.resolve('postgres')).href
 );
+const requirePg = createRequire(process.argv[4] + '/package.json');
+const { Client: PgClient } = requirePg('pg');
 const client = postgres(status.DB_URL, {
   max: 1,
   prepare: false,
@@ -542,6 +548,113 @@ async function proveRuntime() {
   assert.deepEqual(await counts(), ['0', '0']);
   assert.equal(await open(), '0');
   say('MATI_RUNTIME_SIGNED_ISSUE_SCHEDULED_CLEANUP_PASS');
+  await proveCloudflare({ policy, mint, fetcher, brokerOrigin, authOrigin });
+}
+// Actual pinned node-postgres, with synthetic Cloudflare bindings only.
+// Map the one immutable test HTTPS Auth origin to the disposable local API.
+async function proveCloudflare({
+  policy,
+  mint,
+  fetcher,
+  brokerOrigin,
+  authOrigin,
+}) {
+  let opened = 0;
+  let ended = 0;
+  let outbound = 0;
+  const localAuthAlias = 'https://auth.invalid';
+  class Client extends PgClient {
+    async connect() {
+      await super.connect();
+      opened += 1;
+    }
+    async end() {
+      await super.end();
+      ended += 1;
+    }
+  }
+  const worker = createCloudflareBroker({
+    Client,
+    policy,
+    brokerOrigin,
+    authOrigin: localAuthAlias,
+    publishableKey,
+    fetcher: (url, options) => {
+      const u = new URL(url);
+      if (u.origin === localAuthAlias)
+        return fetcher(authOrigin + u.pathname + u.search, options);
+      return fetcher(url, options);
+    },
+  });
+  const env = {
+    MATI_BROKER_DB: { connectionString: restrictedUrl.href },
+    MATI_AUTH_ADMIN_KEY: adminKey,
+  };
+  const invoke = (path, token, bindings = env) =>
+    worker.fetch(
+      new Request(brokerOrigin + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+      }),
+      bindings,
+    );
+  const token = mint({ run_id: '380' });
+  assert.equal((await invoke('/issue', 'bad')).status, 401);
+  assert.equal(opened, 0);
+  for (const url of [status.DB_URL, schedulerUrl.href]) {
+    assert.equal(
+      (
+        await invoke('/issue', token, {
+          ...env,
+          MATI_BROKER_DB: { connectionString: url },
+        })
+      ).status,
+      503,
+    );
+  }
+  assert.equal(opened, ended);
+  assert.deepEqual(await counts(), ['0', '0']);
+  const issued = await invoke('/issue', token);
+  assert.equal(issued.status, 201);
+  assert.equal((await invoke('/issue', token)).status, 409);
+  await signIn(await issued.json());
+  assert.deepEqual(await counts(), ['1', '1']);
+  await psql(
+    "UPDATE mati_private.lease SET expires_at=now()-interval '1 second' WHERE run_id='380';",
+  );
+  const makeScheduler = () =>
+    createCloudflareScheduler({
+      Client,
+      brokerOrigin,
+      fetcher: (url, init) => {
+        outbound += 1;
+        return worker.fetch(new Request(url, init), env);
+      },
+    });
+  const controller = { cron: '* * * * *' };
+  const bindings = {
+    MATI_SCHEDULER_DB: { connectionString: schedulerUrl.href },
+  };
+  const scheduler = makeScheduler();
+  await scheduler.scheduled(controller, bindings);
+  assert.equal(outbound, 0);
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
+  );
+  await Promise.all([
+    scheduler.scheduled(controller, bindings),
+    makeScheduler().scheduled(controller, bindings),
+  ]);
+  assert.equal(outbound, 1);
+  assert.deepEqual(await counts(), ['0', '0']);
+  assert.equal(await open(), '0');
+  await scheduler.scheduled(controller, bindings);
+  assert.equal(outbound, 1);
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+  );
+  assert.equal(opened, ended);
+  say('MATI_CLOUDFLARE_REAL_PG_ROLE_REPLAY_CLEANUP_PASS');
 }
 async function main() {
   const attack = "x'; SELECT pg_sleep(100); --";
