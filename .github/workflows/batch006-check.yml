@@ -31,11 +31,7 @@ jobs:
           echo MAMOOR_BATCH006_LOCK_END
           sha256sum pnpm-lock.yaml
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-          if ! pnpm run format:check; then
-            pnpm exec prettier tools/mati/hosted-cloudflare.test.mjs > "$RUNNER_TEMP/mati-format.mjs"
-            diff -u tools/mati/hosted-cloudflare.test.mjs "$RUNNER_TEMP/mati-format.mjs" || true
-            exit 1
-          fi
+          pnpm run format:check
           git diff --exit-code
           echo MAMOOR_BATCH006_FORMAT_CHECK_PASS
           pnpm run typecheck
