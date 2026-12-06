@@ -59,10 +59,7 @@ export function createStatePort(query) {
         tokenArgs(i),
       ),
     claimScheduled: async (digest) =>
-      one(
-        'SELECT * FROM mati_private.claim_reaper_ticket($1)',
-        [digest],
-      ),
+      one('SELECT * FROM mati_private.claim_reaper_ticket($1)', [digest]),
     claimExpired: async () =>
       one(
         "UPDATE mati_private.lease SET state='cleaning',epoch=epoch+1,claimed_at=clock_timestamp() WHERE (state IN ('reserved','active') AND expires_at<=clock_timestamp()) OR (state IN ('uncertain','pending') AND retry_at<=clock_timestamp()) OR (state='cleaning' AND claimed_at<=clock_timestamp()-interval '2 minutes') RETURNING " +
