@@ -3,125 +3,269 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { randomUUID,createHash } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { createBroker } from './hosted-broker.mjs';
-import { createStatePort,createAuthPort } from './hosted-ports.mjs';
+import { createStatePort, createAuthPort } from './hosted-ports.mjs';
 
-const status=JSON.parse(readFileSync(process.argv[2],'utf8'));
-const db=new URL(status.DB_URL),origin=new URL(status.API_URL).origin;
-assert.ok(db.protocol==='postgresql:'&&['127.0.0.1','localhost'].includes(db.hostname)&&db.port==='54322');
-assert.ok(['http://127.0.0.1:54321','http://localhost:54321'].includes(origin));
-const adminKey=status.SECRET_KEY??status.SERVICE_ROLE_KEY;
-const publishableKey=status.PUBLISHABLE_KEY??status.ANON_KEY;
-const say=s=>process.stdout.write(s+'\n');
+const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const db = new URL(status.DB_URL),
+  origin = new URL(status.API_URL).origin;
+assert.ok(
+  db.protocol === 'postgresql:' &&
+    ['127.0.0.1', 'localhost'].includes(db.hostname) &&
+    db.port === '54322',
+);
+assert.ok(
+  ['http://127.0.0.1:54321', 'http://localhost:54321'].includes(origin),
+);
+const adminKey = status.SECRET_KEY ?? status.SERVICE_ROLE_KEY;
+const publishableKey = status.PUBLISHABLE_KEY ?? status.ANON_KEY;
+const say = (s) => process.stdout.write(s + '\n');
 // Use psql's quoted variable substitution on stdin (not -c). Production must
 // use a real parameter-bound driver. No caller-controlled SQL or identifiers.
-async function psql(source,params=[]){
-  const args=['-X','-A','-F','\t','-q','-P','footer=off','-P','null=__MATI_NULL__','-v','ON_ERROR_STOP=1',status.DB_URL];
-  for(let i=0;i<params.length;i++){
-    const value=params[i];if(value===null)continue;
-    assert.match(String(value),/^[A-Za-z0-9@.-]+$/);
-    args.push('-v','p'+(i+1)+'='+value);
+async function psql(source, params = []) {
+  const args = [
+    '-X',
+    '-A',
+    '-F',
+    '\t',
+    '-q',
+    '-P',
+    'footer=off',
+    '-P',
+    'null=__MATI_NULL__',
+    '-v',
+    'ON_ERROR_STOP=1',
+    status.DB_URL,
+  ];
+  for (let i = 0; i < params.length; i++) {
+    const value = params[i];
+    if (value === null) continue;
+    assert.match(String(value), /^[A-Za-z0-9@.-]+$/);
+    args.push('-v', 'p' + (i + 1) + '=' + value);
   }
-  const input=source.replace(/\$(\d+)/g,(_,n)=>{
-    const i=Number(n)-1;assert.ok(i>=0&&i<params.length);
-    return params[i]===null?'NULL':":'p"+n+"'";
+  const input = source.replace(/\$(\d+)/g, (_, n) => {
+    const i = Number(n) - 1;
+    assert.ok(i >= 0 && i < params.length);
+    return params[i] === null ? 'NULL' : ":'p" + n + "'";
   });
-  return await new Promise((resolve,reject)=>{
-    const p=spawn('psql',args,{stdio:['pipe','pipe','ignore']});
-    let out='';
-    const timer=setTimeout(()=>{p.kill('SIGKILL');reject(Error('psql timeout'));},15000);
-    p.stdout.on('data',b=>{out+=b.toString();if(out.length>200000)p.kill('SIGKILL');});
-    p.on('error',()=>{clearTimeout(timer);reject(Error('psql start failed'));});
-    p.on('close',code=>{clearTimeout(timer);if(code!==0)return reject(Error('psql failed'));resolve(out.trimEnd());});
-    p.stdin.on('error',()=>{});
-    p.stdin.end(input+'\n');
+  return await new Promise((resolve, reject) => {
+    const p = spawn('psql', args, { stdio: ['pipe', 'pipe', 'ignore'] });
+    let out = '';
+    const timer = setTimeout(() => {
+      p.kill('SIGKILL');
+      reject(Error('psql timeout'));
+    }, 15000);
+    p.stdout.on('data', (b) => {
+      out += b.toString();
+      if (out.length > 200000) p.kill('SIGKILL');
+    });
+    p.on('error', () => {
+      clearTimeout(timer);
+      reject(Error('psql start failed'));
+    });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(Error('psql failed'));
+      resolve(out.trimEnd());
+    });
+    p.stdin.on('error', () => {});
+    p.stdin.end(input + '\n');
   });
 }
-async function query(sql,params=[]){
-  const result=await psql(sql+';',params);
-  if(!result)return [];
-  const [header,...lines]=result.split('\n'),keys=header.split('\t');
-  return lines.map(line=>{
-    const v=line.split('\t');assert.equal(v.length,keys.length);
-    return Object.fromEntries(keys.map((k,i)=>[k,v[i]==='__MATI_NULL__'?null:k==='app_metadata'?JSON.parse(v[i]):v[i]]));
+async function query(sql, params = []) {
+  const result = await psql(sql + ';', params);
+  if (!result) return [];
+  const [header, ...lines] = result.split('\n'),
+    keys = header.split('\t');
+  return lines.map((line) => {
+    const v = line.split('\t');
+    assert.equal(v.length, keys.length);
+    return Object.fromEntries(
+      keys.map((k, i) => [
+        k,
+        v[i] === '__MATI_NULL__'
+          ? null
+          : k === 'app_metadata'
+            ? JSON.parse(v[i])
+            : v[i],
+      ]),
+    );
   });
 }
-const state=createStatePort(query);
-const auth=createAuthPort({query,origin,expectedOrigin:origin,adminKey,publishableKey});
-const identities=new Map();
-const identity=(runId='100',attempt='1')=>{
-  const token=randomUUID();identities.set(token,{runId,attempt,jtiHash:createHash('sha256').update(token).digest('hex'),expiresAt:Math.floor(Date.now()/1000)+120});
+const state = createStatePort(query);
+const auth = createAuthPort({
+  query,
+  origin,
+  expectedOrigin: origin,
+  adminKey,
+  publishableKey,
+});
+const identities = new Map();
+const identity = (runId = '100', attempt = '1') => {
+  const token = randomUUID();
+  identities.set(token, {
+    runId,
+    attempt,
+    jtiHash: createHash('sha256').update(token).digest('hex'),
+    expiresAt: Math.floor(Date.now() / 1000) + 120,
+  });
   return token;
 };
-const verifyIdentity=async token=>{const i=identities.get(token);if(!i)throw Error('denied');return i;};
-const broker=createBroker({verifyIdentity,state,auth});
-const call=(b,path,token)=>b.handle(new Request('https://broker.invalid'+path,{method:'POST',headers:{Authorization:'Bearer '+token}}));
-const counts=async()=>{
-  const [r]=await query("SELECT (SELECT count(*) FROM auth.users)::text AS users,(SELECT count(*) FROM auth.sessions)::text AS sessions");
-  return [r.users,r.sessions];
+const verifyIdentity = async (token) => {
+  const i = identities.get(token);
+  if (!i) throw Error('denied');
+  return i;
 };
-const open=async()=>{const [r]=await query("SELECT count(*)::text AS n FROM mati_private.lease WHERE state<>'closed'");return r.n;};
-const signIn=async creds=>{
-  const headers={apikey:publishableKey,'Content-Type':'application/json'};
-  if(publishableKey.split('.').length===3)headers.Authorization='Bearer '+publishableKey;
-  const r=await fetch(origin+'/auth/v1/token?grant_type=password',{method:'POST',headers,body:JSON.stringify({email:creds.email,password:creds.password}),redirect:'error',signal:AbortSignal.timeout(10000)});
-  assert.ok(r.ok);const v=await r.json();assert.ok(v.user?.id);return v.user.id;
+const broker = createBroker({ verifyIdentity, state, auth });
+const call = (b, path, token) =>
+  b.handle(
+    new Request('https://broker.invalid' + path, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token },
+    }),
+  );
+const counts = async () => {
+  const [r] = await query(
+    'SELECT (SELECT count(*) FROM auth.users)::text AS users,(SELECT count(*) FROM auth.sessions)::text AS sessions',
+  );
+  return [r.users, r.sessions];
 };
-async function main(){
-  assert.deepEqual(await counts(),['0','0']);
-  await psql(readFileSync(new URL('./hosted-state.sql',import.meta.url),'utf8'));
-  const [priv]=await query("SELECT count(*)::text AS n FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_schema_privilege(r,'mati_private','USAGE') OR has_table_privilege(r,'mati_private.lease','SELECT') OR has_table_privilege(r,'mati_private.replay','INSERT')");
-  assert.equal(priv.n,'0');
-  assert.equal((await call(broker,'/issue',identity('99'))).status,409);
-  assert.deepEqual(await counts(),['0','0']);say('MATI_PORTS_PRIVATE_DISABLED_PASS');
-  await psql("UPDATE mati_private.control SET issue_enabled=true WHERE singleton;");
-  const a=identity('100'),b=identity('101');
-  const rs=await Promise.all([call(broker,'/issue',a),call(broker,'/issue',b)]);
-  assert.deepEqual(rs.map(r=>r.status).sort(),[201,409]);
-  const idx=rs.findIndex(r=>r.status===201),win=idx===0?'100':'101',lose=idx===0?'101':'100';
-  const credentials=await rs[idx].json();
-  assert.equal(await signIn(credentials),credentials.userId);
-  assert.equal(await signIn(credentials),credentials.userId);
-  assert.deepEqual(await counts(),['1','2']);
-  assert.equal((await call(broker,'/issue',idx===0?a:b)).status,409);
-  assert.equal((await call(broker,'/cleanup',identity(lose))).status,409);
-  assert.equal((await call(broker,'/cleanup',identity(win,'2'))).status,409);
-  assert.equal((await call(broker,'/cleanup',identity(win))).status,200);
-  assert.deepEqual(await counts(),['0','0']);assert.equal(await open(),'0');
-  assert.equal((await call(broker,'/issue',identity(win))).status,409);
+const open = async () => {
+  const [r] = await query(
+    "SELECT count(*)::text AS n FROM mati_private.lease WHERE state<>'closed'",
+  );
+  return r.n;
+};
+const signIn = async (creds) => {
+  const headers = {
+    apikey: publishableKey,
+    'Content-Type': 'application/json',
+  };
+  if (publishableKey.split('.').length === 3)
+    headers.Authorization = 'Bearer ' + publishableKey;
+  const r = await fetch(origin + '/auth/v1/token?grant_type=password', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ email: creds.email, password: creds.password }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.ok(r.ok);
+  const v = await r.json();
+  assert.ok(v.user?.id);
+  return v.user.id;
+};
+async function main() {
+  assert.deepEqual(await counts(), ['0', '0']);
+  await psql(
+    readFileSync(new URL('./hosted-state.sql', import.meta.url), 'utf8'),
+  );
+  const [priv] = await query(
+    "SELECT count(*)::text AS n FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_schema_privilege(r,'mati_private','USAGE') OR has_table_privilege(r,'mati_private.lease','SELECT') OR has_table_privilege(r,'mati_private.replay','INSERT')",
+  );
+  assert.equal(priv.n, '0');
+  assert.equal((await call(broker, '/issue', identity('99'))).status, 409);
+  assert.deepEqual(await counts(), ['0', '0']);
+  say('MATI_PORTS_PRIVATE_DISABLED_PASS');
+  await psql(
+    'UPDATE mati_private.control SET issue_enabled=true WHERE singleton;',
+  );
+  const a = identity('100'),
+    b = identity('101');
+  const rs = await Promise.all([
+    call(broker, '/issue', a),
+    call(broker, '/issue', b),
+  ]);
+  assert.deepEqual(rs.map((r) => r.status).sort(), [201, 409]);
+  const idx = rs.findIndex((r) => r.status === 201),
+    win = idx === 0 ? '100' : '101',
+    lose = idx === 0 ? '101' : '100';
+  const credentials = await rs[idx].json();
+  assert.equal(await signIn(credentials), credentials.userId);
+  assert.equal(await signIn(credentials), credentials.userId);
+  assert.deepEqual(await counts(), ['1', '2']);
+  assert.equal((await call(broker, '/issue', idx === 0 ? a : b)).status, 409);
+  assert.equal((await call(broker, '/cleanup', identity(lose))).status, 409);
+  assert.equal(
+    (await call(broker, '/cleanup', identity(win, '2'))).status,
+    409,
+  );
+  assert.equal((await call(broker, '/cleanup', identity(win))).status, 200);
+  assert.deepEqual(await counts(), ['0', '0']);
+  assert.equal(await open(), '0');
+  assert.equal((await call(broker, '/issue', identity(win))).status, 409);
   say('MATI_PORTS_REAL_AUTH_CONCURRENT_OWNER_CLEANUP_PASS');
   let captured;
-  const ambiguous=createBroker({verifyIdentity,state,auth:{...auth,create:async input=>{captured=input;throw Error('injected before delayed provider result');}}});
-  assert.equal((await call(ambiguous,'/issue',identity('200'))).status,503);
-  await psql("UPDATE mati_private.lease SET retry_at=now()-interval '1 second' WHERE state='uncertain';");
-  assert.equal(await broker.reapOne(),'pending');assert.equal(await open(),'1');
-  assert.equal((await call(broker,'/issue',identity('201'))).status,409);
-  assert.deepEqual(await counts(),['0','0']);
-  const delayed=await auth.create(captured);assert.equal(await signIn(captured),delayed.id);
-  await psql("UPDATE mati_private.lease SET retry_at=now()-interval '1 second' WHERE state='pending';");
-  assert.equal(await broker.reapOne(),'cleaned');assert.deepEqual(await counts(),['0','0']);assert.equal(await open(),'0');
+  const ambiguous = createBroker({
+    verifyIdentity,
+    state,
+    auth: {
+      ...auth,
+      create: async (input) => {
+        captured = input;
+        throw Error('injected before delayed provider result');
+      },
+    },
+  });
+  assert.equal((await call(ambiguous, '/issue', identity('200'))).status, 503);
+  await psql(
+    "UPDATE mati_private.lease SET retry_at=now()-interval '1 second' WHERE state='uncertain';",
+  );
+  assert.equal(await broker.reapOne(), 'pending');
+  assert.equal(await open(), '1');
+  assert.equal((await call(broker, '/issue', identity('201'))).status, 409);
+  assert.deepEqual(await counts(), ['0', '0']);
+  const delayed = await auth.create(captured);
+  assert.equal(await signIn(captured), delayed.id);
+  await psql(
+    "UPDATE mati_private.lease SET retry_at=now()-interval '1 second' WHERE state='pending';",
+  );
+  assert.equal(await broker.reapOne(), 'cleaned');
+  assert.deepEqual(await counts(), ['0', '0']);
+  assert.equal(await open(), '0');
   say('MATI_PORTS_LATE_CREATE_QUARANTINE_RECOVERY_PASS');
-  const res=await call(broker,'/issue',identity('300'));assert.equal(res.status,201);
-  const cr=await res.json();await signIn(cr);
-  const claimed=await state.claimForRun(identities.get(identity('300')));
-  assert.ok(claimed);assert.equal(await state.isCurrent(claimed),true);
-  await psql("UPDATE mati_private.lease SET claimed_at=now()-interval '121 seconds' WHERE state='cleaning';");
-  assert.equal(await state.isCurrent(claimed),false);
-  const reclaims=await Promise.all([state.claimExpired(),state.claimExpired()]);
-  assert.equal(reclaims.filter(Boolean).length,1);
-  assert.equal(await state.close(claimed),false);
-  await psql("UPDATE mati_private.lease SET claimed_at=now()-interval '121 seconds' WHERE state='cleaning';");
-  assert.equal(await broker.reapOne(),'cleaned');assert.deepEqual(await counts(),['0','0']);
+  const res = await call(broker, '/issue', identity('300'));
+  assert.equal(res.status, 201);
+  const cr = await res.json();
+  await signIn(cr);
+  const claimed = await state.claimForRun(identities.get(identity('300')));
+  assert.ok(claimed);
+  assert.equal(await state.isCurrent(claimed), true);
+  await psql(
+    "UPDATE mati_private.lease SET claimed_at=now()-interval '121 seconds' WHERE state='cleaning';",
+  );
+  assert.equal(await state.isCurrent(claimed), false);
+  const reclaims = await Promise.all([
+    state.claimExpired(),
+    state.claimExpired(),
+  ]);
+  assert.equal(reclaims.filter(Boolean).length, 1);
+  assert.equal(await state.close(claimed), false);
+  await psql(
+    "UPDATE mati_private.lease SET claimed_at=now()-interval '121 seconds' WHERE state='cleaning';",
+  );
+  assert.equal(await broker.reapOne(), 'cleaned');
+  assert.deepEqual(await counts(), ['0', '0']);
   say('MATI_PORTS_DURABLE_STALE_WORKER_RECOVERY_PASS');
-  const final=await call(broker,'/issue',identity('400'));assert.equal(final.status,201);
-  await psql("UPDATE mati_private.control SET issue_enabled=false WHERE singleton;");
-  assert.equal((await call(broker,'/issue',identity('401'))).status,409);
-  assert.equal((await call(broker,'/cleanup',identity('400'))).status,200);
-  assert.deepEqual(await counts(),['0','0']);assert.equal(await open(),'0');
+  const final = await call(broker, '/issue', identity('400'));
+  assert.equal(final.status, 201);
+  await psql(
+    'UPDATE mati_private.control SET issue_enabled=false WHERE singleton;',
+  );
+  assert.equal((await call(broker, '/issue', identity('401'))).status, 409);
+  assert.equal((await call(broker, '/cleanup', identity('400'))).status, 200);
+  assert.deepEqual(await counts(), ['0', '0']);
+  assert.equal(await open(), '0');
   await psql('DROP SCHEMA mati_private CASCADE;');
-  const [schema]=await query("SELECT count(*)::text AS n FROM information_schema.schemata WHERE schema_name='mati_private'");assert.equal(schema.n,'0');
+  const [schema] = await query(
+    "SELECT count(*)::text AS n FROM information_schema.schemata WHERE schema_name='mati_private'",
+  );
+  assert.equal(schema.n, '0');
   say('MATI_PORTS_DISABLE_DRAIN_ROLLBACK_PASS');
   say('MATI_PORTS_REAL_LOCAL_INTEGRATION_PASS');
 }
-main().catch(()=>{say('MATI_PORTS_INTEGRATION_FAILED');process.exitCode=1;});
+main().catch(() => {
+  say('MATI_PORTS_INTEGRATION_FAILED');
+  process.exitCode = 1;
+});
