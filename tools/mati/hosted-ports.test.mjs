@@ -102,7 +102,17 @@ const client = postgres(status.DB_URL, {
   onnotice: () => {},
   debug: false,
 });
-const query = createBoundQuery(client);
+const query = createBoundQuery({
+  unsafe: async (...args) => {
+    try {
+      return await client.unsafe(...args);
+    } catch (error) {
+      if (/^[0-9A-Z]{5}$/.test(error?.code ?? ''))
+        say('MATI_ADMIN_SQLSTATE_' + error.code);
+      throw error;
+    }
+  },
+});
 const rolePassword = randomUUID() + randomUUID();
 const restrictedUrl = new URL(status.DB_URL);
 restrictedUrl.username = 'mati_broker';
@@ -234,11 +244,22 @@ async function proveTransport() {
     'INSERT INTO mati_private.reaper_transport(singleton,target) VALUES(true,$1)',
     ['http://' + gateway + ':18765/reap'],
   );
+  say('MATI_CRON_TARGET_READY');
+  const acl = await query(
+    "SELECT r AS role,has_schema_privilege(r,'net','USAGE') AS schema_access,has_table_privilege(r,'net.http_request_queue','SELECT') AS queue_read,has_table_privilege(r,'net._http_response','SELECT') AS response_read,EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='net' AND p.proname='http_post' AND has_function_privilege(r,p.oid,'EXECUTE')) AS http_post FROM unnest(ARRAY['anon','authenticated','service_role','mati_broker','mati_scheduler']) r",
+  );
+  for (const { role, ...grants } of acl) {
+    for (const [name, value] of Object.entries(grants)) {
+      if (value !== false) say('MATI_NET_UNEXPECTED_ACL_' + role + '_' + name);
+    }
+    assert.ok(Object.values(grants).every((value) => value === false));
+  }
+  say('MATI_CRON_EFFECTIVE_ACL_PASS');
   for (const connection of [restrictedQuery, schedulerQuery]) {
     for (const statement of [
-      'SELECT * FROM net.http_request_queue',
-      'SELECT * FROM net._http_response',
-      'SELECT * FROM mati_private.reaper_transport',
+      'SELECT 1 FROM net.http_request_queue WHERE false',
+      'SELECT 1 FROM net._http_response WHERE false',
+      'SELECT 1 FROM mati_private.reaper_transport WHERE false',
       "SELECT net.http_post('http://127.0.0.1:1')",
     ]) {
       await assert.rejects(
