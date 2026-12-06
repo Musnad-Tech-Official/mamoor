@@ -240,8 +240,10 @@ async function main() {
   );
   assert.ok(Object.values(roleFlags).every((value) => value === false));
   say('MATI_ROLE_FLAGS_PASS');
-  const [deniedPrivileges] = await restrictedQuery(
-    "SELECT has_table_privilege('auth.users','SELECT') AS users_read, has_table_privilege('auth.sessions','SELECT') AS sessions_read, has_table_privilege('auth.users','UPDATE') AS users_write, has_table_privilege('auth.sessions','DELETE') AS sessions_write, has_table_privilege('mati_private.control','UPDATE') AS enable_issue, has_table_privilege('mati_private.replay','DELETE') AS replay_delete, has_table_privilege('mati_private.lease','DELETE') AS lease_delete, has_schema_privilege('public','CREATE') AS public_create",
+  // Inspect effective privileges by explicit role from the local admin
+  // connection. The restricted login cannot resolve protected Auth names.
+  const [deniedPrivileges] = await query(
+    "SELECT has_table_privilege('mati_broker','auth.users','SELECT') AS users_read, has_table_privilege('mati_broker','auth.sessions','SELECT') AS sessions_read, has_table_privilege('mati_broker','auth.users','UPDATE') AS users_write, has_table_privilege('mati_broker','auth.sessions','DELETE') AS sessions_write, has_table_privilege('mati_broker','mati_private.control','UPDATE') AS enable_issue, has_table_privilege('mati_broker','mati_private.replay','DELETE') AS replay_delete, has_table_privilege('mati_broker','mati_private.lease','DELETE') AS lease_delete, has_schema_privilege('mati_broker','public','CREATE') AS public_create",
   );
   for (const [name, granted] of Object.entries(deniedPrivileges)) {
     if (granted !== false) say('MATI_UNEXPECTED_PRIVILEGE_' + name);
