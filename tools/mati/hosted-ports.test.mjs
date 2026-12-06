@@ -100,7 +100,10 @@ const restrictedClient = postgres(restrictedUrl.href, {
   prepare: false,
   connect_timeout: 10,
   idle_timeout: 10,
-  connection: { statement_timeout: 10000, application_name: 'mati-broker-proof' },
+  connection: {
+    statement_timeout: 10000,
+    application_name: 'mati-broker-proof',
+  },
   onnotice: () => {},
   debug: false,
 });
@@ -221,7 +224,10 @@ async function main() {
     ['SELECT user_id FROM auth.sessions LIMIT 1', []],
     ['UPDATE mati_private.control SET issue_enabled=true', []],
     ['SELECT * FROM mati_private.find_owned_fixture($1::uuid)', [randomUUID()]],
-    ['SELECT * FROM mati_private.count_owned_sessions($1::uuid)', [randomUUID()]],
+    [
+      'SELECT * FROM mati_private.count_owned_sessions($1::uuid)',
+      [randomUUID()],
+    ],
   ]) {
     await assert.rejects(
       restrictedQuery(statement, args),
