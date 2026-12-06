@@ -117,10 +117,25 @@ const restrictedClient = postgres(restrictedUrl.href, {
   onnotice: () => {},
   debug: false,
 });
+const schedulerPassword = randomUUID() + randomUUID();
+const schedulerUrl = new URL(status.DB_URL);
+schedulerUrl.username = 'mati_scheduler';
+schedulerUrl.password = schedulerPassword;
+const schedulerClient = postgres(schedulerUrl.href, {
+  max: 1,
+  prepare: false,
+  connect_timeout: 10,
+  idle_timeout: 10,
+  connection: { statement_timeout: 10000 },
+  onnotice: () => {},
+  debug: false,
+});
+const schedulerQuery = createBoundQuery(schedulerClient);
 let restrictedClosed = false;
 async function closeRestricted() {
   if (!restrictedClosed) {
     await restrictedClient.end({ timeout: 5 });
+    await schedulerClient.end({ timeout: 5 });
     restrictedClosed = true;
   }
 }
@@ -227,6 +242,12 @@ async function main() {
     readFileSync(new URL('./hosted-role.sql', import.meta.url), 'utf8'),
   );
   say('MATI_ROLE_SCHEMA_READY');
+  await psql(
+    readFileSync(new URL('./hosted-scheduler.sql', import.meta.url), 'utf8'),
+  );
+  await psql('ALTER ROLE mati_scheduler LOGIN PASSWORD $1;', [
+    schedulerPassword,
+  ]);
   await psql('ALTER ROLE mati_broker LOGIN PASSWORD $1;', [rolePassword]);
   say('MATI_ROLE_LOGIN_READY');
   const [role] = await restrictedQuery(
@@ -407,6 +428,110 @@ async function main() {
   assert.equal(await broker.reapOne(), 'cleaned');
   assert.deepEqual(await counts(), ['0', '0']);
   say('MATI_PORTS_DURABLE_STALE_WORKER_RECOVERY_PASS');
+  const mint = async () => {
+    const rows = await schedulerQuery(
+      'SELECT ticket FROM mati_private.mint_reaper_ticket()',
+    );
+    assert.ok(rows.length <= 1);
+    return rows[0]?.ticket ?? null;
+  };
+  const scheduled = (token, path = '/reap') =>
+    broker.handleScheduled(
+      new Request('https://broker.invalid' + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+      }),
+    );
+  const [schedulerRole] = await schedulerQuery(
+    'SELECT session_user AS login, current_user AS effective',
+  );
+  assert.equal(schedulerRole.login, 'mati_scheduler');
+  assert.equal(schedulerRole.effective, 'mati_scheduler');
+  for (const [statement, args] of [
+    ['SELECT * FROM mati_private.lease', []],
+    ['SELECT * FROM mati_private.reaper_ticket', []],
+    ['SELECT * FROM auth.users LIMIT 1', []],
+    [
+      'SELECT * FROM mati_private.claim_reaper_ticket($1)',
+      ['a'.repeat(64)],
+    ],
+  ]) {
+    await assert.rejects(
+      schedulerQuery(statement, args),
+      /^Error: MATI database query rejected$/,
+    );
+  }
+  await assert.rejects(
+    restrictedQuery('SELECT * FROM mati_private.mint_reaper_ticket()'),
+    /^Error: MATI database query rejected$/,
+  );
+  await assert.rejects(
+    restrictedQuery('SELECT * FROM mati_private.reaper_ticket'),
+    /^Error: MATI database query rejected$/,
+  );
+  say('MATI_SCHEDULER_ROLE_ISOLATION_PASS');
+  const timed = await call(broker, '/issue', identity('350'));
+  assert.equal(timed.status, 201);
+  const timedCredentials = await timed.json();
+  await signIn(timedCredentials);
+  assert.equal(await mint(), null);
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
+  );
+  assert.equal(await mint(), null);
+  assert.equal((await scheduled('invalid')).status, 401);
+  assert.equal((await scheduled('a'.repeat(64))).status, 409);
+  await psql(
+    "UPDATE mati_private.lease SET expires_at=now()-interval '1 second' WHERE run_id='350';",
+  );
+  const expired = await mint();
+  assert.match(expired, /^[0-9a-f]{64}$/);
+  assert.equal(await mint(), null);
+  assert.equal((await call(broker, '/cleanup', expired)).status, 401);
+  assert.equal((await scheduled(expired, '/issue')).status, 400);
+  await psql(
+    "UPDATE mati_private.reaper_ticket SET expires_at=now()-interval '1 second';",
+  );
+  assert.equal((await scheduled(expired)).status, 409);
+  const stale = await mint();
+  assert.match(stale, /^[0-9a-f]{64}$/);
+  assert.notEqual(stale, expired);
+  await psql(
+    "UPDATE mati_private.lease SET epoch=epoch+1 WHERE run_id='350';",
+  );
+  assert.equal((await scheduled(stale)).status, 409);
+  const ticket = await mint();
+  assert.match(ticket, /^[0-9a-f]{64}$/);
+  assert.notEqual(ticket, stale);
+  const [ticketState] = await query(
+    'SELECT digest,consumed FROM mati_private.reaper_ticket',
+  );
+  assert.equal(
+    ticketState.digest,
+    createHash('sha256').update(ticket).digest('hex'),
+  );
+  assert.equal(ticketState.consumed, false);
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+  );
+  assert.equal((await scheduled(ticket)).status, 409);
+  assert.equal(await mint(), null);
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
+  );
+  const scheduledResults = await Promise.all([
+    scheduled(ticket),
+    scheduled(ticket),
+  ]);
+  assert.deepEqual(scheduledResults.map((r) => r.status).sort(), [200, 409]);
+  assert.equal((await scheduled(ticket)).status, 409);
+  assert.equal(await mint(), null);
+  assert.deepEqual(await counts(), ['0', '0']);
+  assert.equal(await open(), '0');
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+  );
+  say('MATI_SCHEDULER_DUE_TICKET_FENCING_REPLAY_CLEANUP_PASS');
   const final = await call(broker, '/issue', identity('400'));
   assert.equal(final.status, 201);
   await psql(
@@ -417,9 +542,11 @@ async function main() {
   assert.deepEqual(await counts(), ['0', '0']);
   assert.equal(await open(), '0');
   await closeRestricted();
-  await psql('DROP SCHEMA mati_private CASCADE; DROP ROLE mati_broker;');
+  await psql(
+    'DROP SCHEMA mati_private CASCADE; DROP ROLE mati_broker; DROP ROLE mati_scheduler;',
+  );
   const [removedRole] = await query(
-    "SELECT count(*)::text AS n FROM pg_roles WHERE rolname='mati_broker'",
+    "SELECT count(*)::text AS n FROM pg_roles WHERE rolname IN ('mati_broker','mati_scheduler')",
   );
   assert.equal(removedRole.n, '0');
   const [schema] = await query(
