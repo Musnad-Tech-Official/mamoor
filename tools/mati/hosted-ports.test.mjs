@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { isIPv4 } from 'node:net';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
@@ -213,6 +215,170 @@ const signIn = async (creds) => {
   assert.ok(v.user?.id);
   return v.user.id;
 };
+// The HTTP listener is only reachable on the disposable runner's Docker bridge.
+async function proveTransport() {
+  const gateway = process.env.MATI_LOCAL_GATEWAY;
+  assert.ok(
+    typeof gateway === 'string' &&
+      isIPv4(gateway) &&
+      /^(172\.(1[6-9]|2[0-9]|3[01])|192\.168|10\.[0-9]{1,3})\./.test(gateway),
+  );
+  await psql(
+    readFileSync(
+      new URL('./hosted-scheduler-transport.sql', import.meta.url),
+      'utf8',
+    ),
+  );
+  say('MATI_CRON_EXTENSIONS_READY');
+  await query(
+    'INSERT INTO mati_private.reaper_transport(singleton,target) VALUES(true,$1)',
+    ['http://' + gateway + ':18765/reap'],
+  );
+  for (const connection of [restrictedQuery, schedulerQuery]) {
+    for (const statement of [
+      'SELECT * FROM net.http_request_queue',
+      'SELECT * FROM net._http_response',
+      'SELECT * FROM mati_private.reaper_transport',
+      "SELECT net.http_post('http://127.0.0.1:1')",
+    ]) {
+      await assert.rejects(
+        connection(statement),
+        /^Error: MATI database query rejected$/,
+      );
+    }
+  }
+  const [appNet] = await query(
+    "SELECT count(*)::text AS n FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_schema_privilege(r,'net','USAGE') OR has_table_privilege(r,'net.http_request_queue','SELECT') OR has_table_privilege(r,'net._http_response','SELECT')",
+  );
+  assert.equal(appNet.n, '0');
+  say('MATI_CRON_QUEUE_PRIVACY_PASS');
+  let received = 0;
+  const server = createServer(async (req, res) => {
+    try {
+      let body = '';
+      for await (const chunk of req) {
+        body += chunk.toString();
+        if (body.length > 16) throw Error('invalid body');
+      }
+      if (
+        req.method !== 'POST' ||
+        req.url !== '/reap' ||
+        body.trim() !== '{}'
+      ) {
+        res.writeHead(400).end();
+        return;
+      }
+      received += 1;
+      const result = await broker.handleScheduled(
+        new Request('https://broker.invalid/reap', {
+          method: 'POST',
+          headers: { Authorization: req.headers.authorization ?? '' },
+        }),
+      );
+      res.writeHead(result.status, { 'Cache-Control': 'no-store' }).end();
+    } catch {
+      res.writeHead(503).end();
+    }
+  });
+  let jobId;
+  const poll = async (fn) => {
+    const until = Date.now() + 40000;
+    while (Date.now() < until) {
+      if (await fn()) return;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw Error('MATI cron proof timeout');
+  };
+  const runCount = async () => {
+    const [row] = await query(
+      "SELECT count(*)::text AS n FROM cron.job_run_details WHERE jobid=$1::bigint AND status='succeeded'",
+      [jobId],
+    );
+    return Number(row.n);
+  };
+  const dispatchCount = async () => {
+    const [row] = await query(
+      'SELECT dispatched::text AS n FROM mati_private.reaper_transport',
+    );
+    return Number(row.n);
+  };
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(18765, gateway, resolve);
+    });
+    await psql(
+      'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
+    );
+    const [job] = await query(
+      "SELECT cron.schedule_in_database('mati-local-reaper','5 seconds','SELECT mati_private.dispatch_reaper()',current_database(),'mati_scheduler')::text AS id",
+    );
+    jobId = job.id;
+    const [owner] = await query(
+      'SELECT username FROM cron.job WHERE jobid=$1::bigint',
+      [jobId],
+    );
+    assert.equal(owner.username, 'mati_scheduler');
+    say('MATI_CRON_JOB_OWNER_PASS');
+    await poll(async () => (await runCount()) >= 1);
+    assert.equal(await dispatchCount(), 0);
+    assert.equal(received, 0);
+    say('MATI_CRON_IDLE_NO_REQUEST_PASS');
+    const issued = await call(broker, '/issue', identity('360'));
+    assert.equal(issued.status, 201);
+    await signIn(await issued.json());
+    assert.deepEqual(await counts(), ['1', '1']);
+    await psql(
+      "UPDATE mati_private.lease SET expires_at=now()-interval '1 second' WHERE run_id='360';",
+    );
+    await poll(async () => (await open()) === '0');
+    assert.deepEqual(await counts(), ['0', '0']);
+    assert.equal(received, 1);
+    assert.equal(await dispatchCount(), 1);
+    const [receipt] = await query(
+      'SELECT last_request::text AS id FROM mati_private.reaper_transport',
+    );
+    await poll(async () => {
+      const [row] = await query(
+        'SELECT status_code FROM net._http_response WHERE id=$1::bigint',
+        [receipt.id],
+      );
+      return row?.status_code === 200;
+    });
+    const before = await runCount();
+    await poll(async () => (await runCount()) > before);
+    assert.equal(await dispatchCount(), 1);
+    assert.equal(received, 1);
+    say('MATI_CRON_NET_REAL_CLEANUP_PASS');
+    await psql(
+      'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+    );
+    const [removed] = await query(
+      'SELECT cron.unschedule($1::bigint) AS ok',
+      [jobId],
+    );
+    assert.equal(removed.ok, true);
+    jobId = undefined;
+    const [queue] = await query(
+      'SELECT count(*)::text AS n FROM net.http_request_queue',
+    );
+    assert.equal(queue.n, '0');
+    const [jobs] = await query(
+      "SELECT count(*)::text AS n FROM cron.job WHERE jobname='mati-local-reaper'",
+    );
+    assert.equal(jobs.n, '0');
+    say('MATI_CRON_UNSCHEDULE_DRAIN_PASS');
+  } finally {
+    if (jobId) {
+      await psql(
+        'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+      );
+      await query('SELECT cron.unschedule($1::bigint)', [jobId]);
+    }
+    if (server.listening)
+      await new Promise((resolve) => server.close(resolve));
+  }
+}
 async function main() {
   const attack = "x'; SELECT pg_sleep(100); --";
   const [bound] = await query('SELECT $1::text AS value, $2::text AS empty', [
@@ -514,10 +680,16 @@ async function main() {
   await psql(
     'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
   );
+  assert.equal((await scheduled(ticket)).status, 409);
+  const replacement = await mint();
+  assert.match(replacement, /^[0-9a-f]{64}$/);
+  assert.notEqual(replacement, ticket);
   const scheduledResults = await Promise.all([
-    scheduled(ticket),
-    scheduled(ticket),
+    scheduled(replacement),
+    scheduled(replacement),
   ]);
+  assert.equal((await scheduled(replacement)).status, 409);
+  say('MATI_SCHEDULER_DISABLE_INVALIDATION_PASS');
   assert.deepEqual(scheduledResults.map((r) => r.status).sort(), [200, 409]);
   assert.equal((await scheduled(ticket)).status, 409);
   assert.equal(await mint(), null);
@@ -527,6 +699,7 @@ async function main() {
     'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
   );
   say('MATI_SCHEDULER_DUE_TICKET_FENCING_REPLAY_CLEANUP_PASS');
+  await proveTransport();
   const final = await call(broker, '/issue', identity('400'));
   assert.equal(final.status, 201);
   await psql(
