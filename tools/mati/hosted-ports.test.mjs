@@ -451,10 +451,7 @@ async function main() {
     ['SELECT * FROM mati_private.lease', []],
     ['SELECT * FROM mati_private.reaper_ticket', []],
     ['SELECT * FROM auth.users LIMIT 1', []],
-    [
-      'SELECT * FROM mati_private.claim_reaper_ticket($1)',
-      ['a'.repeat(64)],
-    ],
+    ['SELECT * FROM mati_private.claim_reaper_ticket($1)', ['a'.repeat(64)]],
   ]) {
     await assert.rejects(
       schedulerQuery(statement, args),
