@@ -36,7 +36,7 @@ jobs:
           echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
           docker info >/dev/null
           command -v psql >/dev/null
-          driver="$RUNNER_TEMP/mati-driver"
+          driver="$RUNNER_TEMP/mati-driver" "$RUNNER_TEMP/mati-cloudflare-driver"
           mkdir "$driver"
           cp "$GITHUB_WORKSPACE/tools/mati/driver/package.json" "$driver/package.json"
           cp "$GITHUB_WORKSPACE/tools/mati/driver/package-lock.json" "$driver/package-lock.json"
@@ -52,9 +52,11 @@ jobs:
           candidate="$RUNNER_TEMP/mati-cloudflare-driver"
           mkdir "$candidate"
           cp "$GITHUB_WORKSPACE/tools/mati/cloudflare-driver/package.json" "$candidate/package.json"
+          cp "$GITHUB_WORKSPACE/tools/mati/cloudflare-driver/package-lock.json" "$candidate/package-lock.json"
           (
             cd "$candidate"
-            npm install --package-lock-only --ignore-scripts --no-fund --no-audit
+            node -e 'const l=require("./package-lock.json"); if(l.packages["node_modules/pg"].version!=="8.23.1"||Object.entries(l.packages).some(([k,p])=>k&&(!p.resolved?.startsWith("https://registry.npmjs.org/")||!/^sha512-[A-Za-z0-9+/]+=*$/.test(p.integrity)))) process.exit(1);'
+            npm ci --ignore-scripts --no-fund
             echo MATI_CLOUDFLARE_LOCK_BEGIN
             cat package-lock.json
             echo MATI_CLOUDFLARE_LOCK_END
