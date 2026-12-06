@@ -1,4 +1,4 @@
-/* global process:readonly, URL:readonly, setTimeout:readonly, clearTimeout:readonly, setInterval:readonly, clearInterval:readonly, Request:readonly, fetch:readonly, AbortSignal:readonly */
+/* global process:readonly, URL:readonly, setTimeout:readonly, clearTimeout:readonly, setInterval:readonly, clearInterval:readonly, Request:readonly, Response:readonly, Buffer:readonly, fetch:readonly, AbortSignal:readonly */
 // Integration test ONLY: real disposable Supabase; no hosted connection.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -6,11 +6,12 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID, createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { createBroker } from './hosted-broker.mjs';
 import { createStatePort, createAuthPort } from './hosted-ports.mjs';
 import { createBoundQuery } from './hosted-query.mjs';
 import { createScheduledWorker } from './hosted-worker.mjs';
+import { createBrokerRuntime, createSchedulerRuntime } from './hosted-runtime.mjs';
 
 const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const db = new URL(status.DB_URL),
@@ -361,6 +362,178 @@ async function proveTransport() {
     if (server.listening) await new Promise((resolve) => server.close(resolve));
   }
 }
+// Actual disposable DB role and Auth API, synthetic signed GitHub identity.
+// The injected JWKS endpoint is a test seam, never an external network request.
+async function proveRuntime() {
+  const brokerOrigin = 'https://broker.invalid';
+  const authOrigin = 'http://127.0.0.1:54321';
+  const policy = {
+    repository: 'example/mamoor-test',
+    repositoryId: '123',
+    ownerId: '456',
+    ref: 'refs/heads/test',
+    workflowPath: '.github/workflows/trusted.yml',
+    workflowSha: 'a'.repeat(40),
+    audience: 'urn:mamoor:mati:hosted:qualification',
+  };
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+  });
+  const jwk = {
+    ...publicKey.export({ format: 'jwk' }),
+    kid: 'qualification',
+    alg: 'RS256',
+    use: 'sig',
+  };
+  const mint = (overrides = {}) => {
+    const t = Math.floor(Date.now() / 1000);
+    const encode = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const payload = {
+      iss: 'https://token.actions.githubusercontent.com',
+      aud: policy.audience,
+      repository: policy.repository,
+      repository_id: policy.repositoryId,
+      repository_owner: 'example',
+      repository_owner_id: policy.ownerId,
+      ref: policy.ref,
+      ref_type: 'branch',
+      event_name: 'push',
+      runner_environment: 'github-hosted',
+      workflow_ref: policy.repository + '/' + policy.workflowPath + '@' + policy.ref,
+      workflow_sha: policy.workflowSha,
+      sha: policy.workflowSha,
+      sub: 'repo:' + policy.repository + ':ref:' + policy.ref,
+      run_id: '370',
+      run_attempt: '1',
+      iat: t,
+      nbf: t - 1,
+      exp: t + 120,
+      jti: randomUUID(),
+      ...overrides,
+    };
+    const unsigned =
+      encode({ alg: 'RS256', kid: 'qualification' }) + '.' + encode(payload);
+    return (
+      unsigned +
+      '.' +
+      sign('RSA-SHA256', Buffer.from(unsigned), privateKey).toString('base64url')
+    );
+  };
+  let opened = 0;
+  let ended = 0;
+  let authCalls = 0;
+  const connect = (url) => async () => {
+    const c = postgres(url, {
+      max: 1,
+      prepare: false,
+      connect_timeout: 10,
+      idle_timeout: 10,
+      connection: { statement_timeout: 10000 },
+      onnotice: () => {},
+      debug: false,
+    });
+    opened += 1;
+    return {
+      unsafe: (...args) => c.unsafe(...args),
+      end: async (options) => {
+        await c.end(options);
+        ended += 1;
+      },
+    };
+  };
+  const fetcher = async (url, options) => {
+    if (url === 'https://token.actions.githubusercontent.com/.well-known/jwks')
+      return Response.json({ keys: [jwk] });
+    assert.equal(new URL(url).origin, authOrigin);
+    authCalls += 1;
+    return fetch(url, options);
+  };
+  const options = {
+    policy,
+    brokerOrigin,
+    authOrigin,
+    adminKey,
+    publishableKey,
+    connect: connect(restrictedUrl.href),
+    fetcher,
+    allowLocalAuth: true,
+  };
+  assert.throws(() =>
+    createBrokerRuntime({ ...options, allowLocalAuth: false }),
+  );
+  assert.throws(() =>
+    createBrokerRuntime({ ...options, brokerOrigin: 'http://broker.invalid' }),
+  );
+  const runtime = createBrokerRuntime(options);
+  assert.deepEqual(Object.keys(runtime), ['handle']);
+  const invoke = (target, path, token, base = brokerOrigin) =>
+    target.handle(
+      new Request(base + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+      }),
+    );
+  assert.equal((await invoke(runtime, '/issue', 'bad')).status, 401);
+  assert.equal((await invoke(runtime, '/issue', mint({ aud: 'bad' }))).status, 401);
+  assert.equal((await invoke(runtime, '/internal', mint())).status, 400);
+  assert.equal(
+    (await invoke(runtime, '/issue', mint(), 'https://foreign.invalid')).status,
+    400,
+  );
+  assert.equal((await invoke(runtime, '/reap', mint())).status, 401);
+  assert.equal(opened, 0);
+  assert.equal(authCalls, 0);
+  say('MATI_RUNTIME_ROUTE_PREAUTH_PASS');
+  for (const url of [status.DB_URL, schedulerUrl.href]) {
+    const wrong = createBrokerRuntime({ ...options, connect: connect(url) });
+    assert.equal((await invoke(wrong, '/issue', mint())).status, 503);
+  }
+  assert.equal(opened, ended);
+  assert.equal(authCalls, 0);
+  assert.deepEqual(await counts(), ['0', '0']);
+  const wrongScheduler = createSchedulerRuntime({
+    brokerOrigin,
+    connect: connect(restrictedUrl.href),
+    fetcher: async () => {
+      throw Error('unexpected outbound request');
+    },
+  });
+  assert.equal(await wrongScheduler.tick(), 'pending');
+  await wrongScheduler.stop();
+  assert.equal(opened, ended);
+  say('MATI_RUNTIME_WRONG_ROLE_DENIED_PASS');
+  const issued = await invoke(runtime, '/issue', mint());
+  assert.equal(issued.status, 201);
+  assert.equal(issued.headers.get('cache-control'), 'no-store');
+  await signIn(await issued.json());
+  assert.deepEqual(await counts(), ['1', '1']);
+  assert.equal(opened, ended);
+  await psql(
+    "UPDATE mati_private.lease SET expires_at=now()-interval '1 second' WHERE run_id='370';",
+  );
+  const scheduler = createSchedulerRuntime({
+    brokerOrigin,
+    connect: connect(schedulerUrl.href),
+    fetcher: (url, init) => runtime.handle(new Request(url, init)),
+  });
+  assert.deepEqual(Object.keys(scheduler).sort(), ['stop', 'tick']);
+  assert.equal(await scheduler.tick(), 'idle');
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
+  );
+  const ticks = await Promise.all([scheduler.tick(), scheduler.tick()]);
+  assert.deepEqual(ticks.sort(), ['busy', 'cleaned']);
+  assert.equal(await scheduler.tick(), 'idle');
+  await scheduler.stop();
+  assert.equal(await scheduler.tick(), 'stopped');
+  await psql(
+    'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+  );
+  assert.equal(opened, ended);
+  assert.deepEqual(await counts(), ['0', '0']);
+  assert.equal(await open(), '0');
+  say('MATI_RUNTIME_SIGNED_ISSUE_SCHEDULED_CLEANUP_PASS');
+}
 async function main() {
   const attack = "x'; SELECT pg_sleep(100); --";
   const [bound] = await query('SELECT $1::text AS value, $2::text AS empty', [
@@ -682,6 +855,7 @@ async function main() {
   );
   say('MATI_SCHEDULER_DUE_TICKET_FENCING_REPLAY_CLEANUP_PASS');
   await proveTransport();
+  await proveRuntime();
   const final = await call(broker, '/issue', identity('400'));
   assert.equal(final.status, 201);
   await psql(
