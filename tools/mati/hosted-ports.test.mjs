@@ -3,9 +3,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { createBroker } from './hosted-broker.mjs';
 import { createStatePort, createAuthPort } from './hosted-ports.mjs';
+import { createBoundQuery } from './hosted-query.mjs';
 
 const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const db = new URL(status.DB_URL),
@@ -21,8 +24,8 @@ assert.ok(
 const adminKey = status.SECRET_KEY ?? status.SERVICE_ROLE_KEY;
 const publishableKey = status.PUBLISHABLE_KEY ?? status.ANON_KEY;
 const say = (s) => process.stdout.write(s + '\n');
-// Use psql's quoted variable substitution on stdin (not -c). Production must
-// use a real parameter-bound driver. No caller-controlled SQL or identifiers.
+// psql is reserved for trusted local setup and teardown statements.
+// Broker state and Auth reads below use the real parameter-bound driver.
 async function psql(source, params = []) {
   const args = [
     '-X',
@@ -73,26 +76,21 @@ async function psql(source, params = []) {
     p.stdin.end(input + '\n');
   });
 }
-async function query(sql, params = []) {
-  const result = await psql(sql + ';', params);
-  if (!result) return [];
-  const [header, ...lines] = result.split('\n'),
-    keys = header.split('\t');
-  return lines.map((line) => {
-    const v = line.split('\t');
-    assert.equal(v.length, keys.length);
-    return Object.fromEntries(
-      keys.map((k, i) => [
-        k,
-        v[i] === '__MATI_NULL__'
-          ? null
-          : k === 'app_metadata'
-            ? JSON.parse(v[i])
-            : v[i],
-      ]),
-    );
-  });
-}
+// The driver package is pinned and installed in an isolated runner directory.
+const requireDriver = createRequire(process.argv[3] + '/package.json');
+const { default: postgres } = await import(
+  pathToFileURL(requireDriver.resolve('postgres')).href
+);
+const client = postgres(status.DB_URL, {
+  max: 1,
+  prepare: false,
+  connect_timeout: 10,
+  idle_timeout: 10,
+  connection: { statement_timeout: 10000, application_name: 'mati-proof' },
+  onnotice: () => {},
+  debug: false,
+});
+const query = createBoundQuery(client);
 const state = createStatePort(query);
 const auth = createAuthPort({
   query,
@@ -157,6 +155,25 @@ const signIn = async (creds) => {
   return v.user.id;
 };
 async function main() {
+  const attack = "x'; SELECT pg_sleep(100); --";
+  const [bound] = await query('SELECT $1::text AS value, $2::text AS empty', [
+    attack,
+    null,
+  ]);
+  assert.equal(bound.value, attack);
+  assert.equal(bound.empty, null);
+  for (const [statement, args] of [
+    ['SELECT $1::text', []],
+    ['SELECT 1; SELECT 2', []],
+    ['SELECT $1::text', [undefined]],
+    ['SELECT $1::integer', ['not-an-integer']],
+  ]) {
+    await assert.rejects(
+      query(statement, args),
+      /^Error: MATI database query rejected$/,
+    );
+  }
+  say('MATI_BOUND_PARAMETERS_NEGATIVE_PASS');
   assert.deepEqual(await counts(), ['0', '0']);
   await psql(
     readFileSync(new URL('./hosted-state.sql', import.meta.url), 'utf8'),
@@ -265,7 +282,16 @@ async function main() {
   say('MATI_PORTS_DISABLE_DRAIN_ROLLBACK_PASS');
   say('MATI_PORTS_REAL_LOCAL_INTEGRATION_PASS');
 }
-main().catch(() => {
-  say('MATI_PORTS_INTEGRATION_FAILED');
-  process.exitCode = 1;
-});
+main()
+  .catch(() => {
+    say('MATI_PORTS_INTEGRATION_FAILED');
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    try {
+      await client.end({ timeout: 5 });
+    } catch {
+      say('MATI_DRIVER_CLOSE_FAILED');
+      process.exitCode = 1;
+    }
+  });
