@@ -353,10 +353,9 @@ async function proveTransport() {
     await psql(
       'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
     );
-    const [removed] = await query(
-      'SELECT cron.unschedule($1::bigint) AS ok',
-      [jobId],
-    );
+    const [removed] = await query('SELECT cron.unschedule($1::bigint) AS ok', [
+      jobId,
+    ]);
     assert.equal(removed.ok, true);
     jobId = undefined;
     const [queue] = await query(
@@ -375,8 +374,7 @@ async function proveTransport() {
       );
       await query('SELECT cron.unschedule($1::bigint)', [jobId]);
     }
-    if (server.listening)
-      await new Promise((resolve) => server.close(resolve));
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
   }
 }
 async function main() {
