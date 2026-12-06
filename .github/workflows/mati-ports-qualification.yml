@@ -36,7 +36,7 @@ jobs:
           echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
           docker info >/dev/null
           command -v psql >/dev/null
-          driver="$RUNNER_TEMP/mati-driver" "$RUNNER_TEMP/mati-cloudflare-driver"
+          driver="$RUNNER_TEMP/mati-driver"
           mkdir "$driver"
           cp "$GITHUB_WORKSPACE/tools/mati/driver/package.json" "$driver/package.json"
           cp "$GITHUB_WORKSPACE/tools/mati/driver/package-lock.json" "$driver/package-lock.json"
