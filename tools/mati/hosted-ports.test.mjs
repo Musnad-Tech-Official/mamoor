@@ -39,6 +39,8 @@ async function psql(source, params = []) {
     'null=__MATI_NULL__',
     '-v',
     'ON_ERROR_STOP=1',
+    '-v',
+    'VERBOSITY=sqlstate',
     status.DB_URL,
   ];
   for (let i = 0; i < params.length; i++) {
@@ -53,8 +55,12 @@ async function psql(source, params = []) {
     return params[i] === null ? 'NULL' : ":'p" + n + "'";
   });
   return await new Promise((resolve, reject) => {
-    const p = spawn('psql', args, { stdio: ['pipe', 'pipe', 'ignore'] });
+    const p = spawn('psql', args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
+    let errors = '';
+    p.stderr.on('data', (b) => {
+      errors = (errors + b.toString()).slice(-4096);
+    });
     const timer = setTimeout(() => {
       p.kill('SIGKILL');
       reject(Error('psql timeout'));
@@ -69,7 +75,11 @@ async function psql(source, params = []) {
     });
     p.on('close', (code) => {
       clearTimeout(timer);
-      if (code !== 0) return reject(Error('psql failed'));
+      if (code !== 0) {
+        const sqlstate = errors.match(/ERROR:\s+([0-9A-Z]{5})\b/)?.[1];
+        if (sqlstate) say('MATI_SETUP_SQLSTATE_' + sqlstate);
+        return reject(Error('psql failed'));
+      }
       resolve(out.trimEnd());
     });
     p.stdin.on('error', () => {});
@@ -114,7 +124,17 @@ async function closeRestricted() {
     restrictedClosed = true;
   }
 }
-const restrictedQuery = createBoundQuery(restrictedClient);
+const restrictedQuery = createBoundQuery({
+  unsafe: async (...args) => {
+    try {
+      return await restrictedClient.unsafe(...args);
+    } catch (error) {
+      if (/^[0-9A-Z]{5}$/.test(error?.code ?? ''))
+        say('MATI_RESTRICTED_SQLSTATE_' + error.code);
+      throw error;
+    }
+  },
+});
 const state = createStatePort(restrictedQuery);
 const auth = createAuthPort({
   query: restrictedQuery,
@@ -202,22 +222,30 @@ async function main() {
   await psql(
     readFileSync(new URL('./hosted-state.sql', import.meta.url), 'utf8'),
   );
+  say('MATI_STATE_SCHEMA_READY');
   await psql(
     readFileSync(new URL('./hosted-role.sql', import.meta.url), 'utf8'),
   );
+  say('MATI_ROLE_SCHEMA_READY');
   await psql('ALTER ROLE mati_broker LOGIN PASSWORD $1;', [rolePassword]);
+  say('MATI_ROLE_LOGIN_READY');
   const [role] = await restrictedQuery(
     'SELECT session_user AS login, current_user AS effective',
   );
   assert.equal(role.login, 'mati_broker');
   assert.equal(role.effective, 'mati_broker');
+  say('MATI_ROLE_IDENTITY_PASS');
   const [roleFlags] = await query(
     "SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,rolinherit FROM pg_roles WHERE rolname='mati_broker'",
   );
   assert.ok(Object.values(roleFlags).every((value) => value === false));
+  say('MATI_ROLE_FLAGS_PASS');
   const [deniedPrivileges] = await restrictedQuery(
     "SELECT has_table_privilege('auth.users','SELECT') AS users_read, has_table_privilege('auth.sessions','SELECT') AS sessions_read, has_table_privilege('auth.users','UPDATE') AS users_write, has_table_privilege('auth.sessions','DELETE') AS sessions_write, has_table_privilege('mati_private.control','UPDATE') AS enable_issue, has_table_privilege('mati_private.replay','DELETE') AS replay_delete, has_table_privilege('mati_private.lease','DELETE') AS lease_delete, has_schema_privilege('public','CREATE') AS public_create",
   );
+  for (const [name, granted] of Object.entries(deniedPrivileges)) {
+    if (granted !== false) say('MATI_UNEXPECTED_PRIVILEGE_' + name);
+  }
   assert.ok(Object.values(deniedPrivileges).every((value) => value === false));
   for (const [statement, args] of [
     ['SELECT id FROM auth.users LIMIT 1', []],
