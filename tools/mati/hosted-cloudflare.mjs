@@ -1,4 +1,4 @@
-/* global Response:readonly, fetch:readonly */
+/* global Response:readonly, fetch:readonly, setTimeout:readonly, clearTimeout:readonly */
 // Provider adapter only. No deployment, real credential or trigger configuration.
 // Hyperdrive must use separate cache-disabled, verified TLS role bindings.
 // Use node-postgres unnamed parameterized queries, NOT Postgres.js prepare:false.
@@ -9,6 +9,24 @@ import {
 
 const rejected = () => Error('MATI provider rejected');
 const cron = '* * * * *';
+
+// A provider socket error may prevent pg's end promise from settling.
+// Bound the wait without treating a timed-out close as successful cleanup.
+async function closeClient(client) {
+  let timer;
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => client.end()),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(rejected()), 5000);
+      }),
+    ]);
+  } catch {
+    throw rejected();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function connectRole(Client, binding) {
   if (
@@ -38,11 +56,11 @@ function connectRole(Client, binding) {
           return result.rows;
         },
         end: async () => {
-          await client.end();
+          await closeClient(client);
         },
       };
     } catch {
-      if (client) await client.end().catch(() => {});
+      if (client) await closeClient(client).catch(() => {});
       throw rejected();
     }
   };
