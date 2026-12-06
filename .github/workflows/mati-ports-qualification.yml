@@ -87,4 +87,5 @@ jobs:
           node --check tools/mati/hosted-ports.test.mjs
           node --check tools/mati/hosted-query.mjs
           node --check tools/mati/hosted-worker.mjs
+          node --check tools/mati/hosted-runtime.mjs
           timeout 240 node tools/mati/hosted-ports.test.mjs "$RUNNER_TEMP/mati-ports-status.json" "$RUNNER_TEMP/mati-driver"
