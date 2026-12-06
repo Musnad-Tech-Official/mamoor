@@ -14,6 +14,24 @@ ALTER TABLE mati_private.reaper_ticket ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON mati_private.reaper_ticket FROM PUBLIC, anon, authenticated, service_role, mati_broker, mati_scheduler;
 GRANT USAGE ON SCHEMA mati_private TO mati_scheduler;
 
+-- Serialize disable with mint/redemption via the control row lock.
+-- Once disabled, an outstanding ticket cannot revive after re-enable.
+CREATE FUNCTION mati_private.invalidate_reaper_ticket()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $body$
+BEGIN
+  IF OLD.scheduler_enabled AND NOT NEW.scheduler_enabled THEN
+    UPDATE mati_private.reaper_ticket SET consumed=true WHERE NOT consumed;
+  END IF;
+  RETURN NEW;
+END;
+$body$;
+REVOKE ALL ON FUNCTION mati_private.invalidate_reaper_ticket()
+  FROM PUBLIC, anon, authenticated, service_role, mati_broker, mati_scheduler;
+CREATE TRIGGER mati_scheduler_disable
+AFTER UPDATE OF scheduler_enabled ON mati_private.control
+FOR EACH ROW EXECUTE FUNCTION mati_private.invalidate_reaper_ticket();
+
 -- The only scheduler capability is minting a short-lived ticket for a due lease.
 -- Lock ordering is control -> lease -> ticket in both functions.
 CREATE FUNCTION mati_private.mint_reaper_ticket()
