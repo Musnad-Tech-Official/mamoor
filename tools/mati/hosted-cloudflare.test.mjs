@@ -27,7 +27,7 @@ const request = (path, bearer) =>
     headers: { Authorization: 'Bearer ' + bearer },
   });
 
-function fixture(role, rows = [], failure = false) {
+function fixture(role, rows = [], failure = false, hangEnd = false) {
   const seen = { opened: 0, closed: 0, calls: [] };
   class Client {
     constructor(options) {
@@ -43,6 +43,7 @@ function fixture(role, rows = [], failure = false) {
     }
     async end() {
       seen.closed++;
+      if (hangEnd) await new Promise(() => {});
     }
     async query(q) {
       assert.deepEqual(Object.keys(q).sort(), ['text', 'values']);
@@ -157,4 +158,22 @@ test('wrong role and failed connection are closed without secret errors', async 
     assert.equal(f.seen.opened, 1);
     assert.equal(f.seen.closed, 1);
   }
+});
+
+test('unresolved provider close fails closed', { timeout: 8000 }, async () => {
+  const { Client, seen } = fixture('mati_broker', [], false, true);
+  const worker = createCloudflareBroker({
+    Client,
+    policy,
+    brokerOrigin,
+    authOrigin: 'https://auth.invalid',
+    publishableKey,
+  });
+  const result = await worker.fetch(request('/reap', token), {
+    MATI_BROKER_DB: binding,
+    MATI_AUTH_ADMIN_KEY: adminKey,
+  });
+  assert.equal(result.status, 503);
+  assert.equal(seen.opened, 1);
+  assert.equal(seen.closed, 1);
 });
