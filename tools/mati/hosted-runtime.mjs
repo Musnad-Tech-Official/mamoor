@@ -109,9 +109,11 @@ export function createBrokerRuntime({
       const header = req.headers.get('Authorization') || '';
       const scheduled = url.pathname === '/reap';
       if (
-        !(scheduled
-          ? /^Bearer [0-9a-f]{64}$/
-          : /^Bearer [A-Za-z0-9_.-]{1,16000}$/).test(header)
+        !(
+          scheduled
+            ? /^Bearer [0-9a-f]{64}$/
+            : /^Bearer [A-Za-z0-9_.-]{1,16000}$/
+        ).test(header)
       )
         return reply(401);
       const token = header.slice(7);
@@ -139,9 +141,7 @@ export function createBrokerRuntime({
             fetcher,
           }),
         });
-        return scheduled
-          ? broker.handleScheduled(req)
-          : broker.handle(req);
+        return scheduled ? broker.handleScheduled(req) : broker.handle(req);
       });
     } catch {
       return reply(503);
