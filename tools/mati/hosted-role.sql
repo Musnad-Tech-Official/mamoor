@@ -30,15 +30,30 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'MATI read denied';
   END IF;
+  -- Do not trust a lease's stored user_id alone. Detect collisions without
+  -- returning foreign account data, even if an operational lease is forged.
+  IF EXISTS (
+    SELECT 1 FROM auth.users u
+    WHERE (pg_catalog.lower(u.email)='mati-'||p_lease::text||'@example.com'
+       OR u.id=linked
+       OR u.raw_app_meta_data->>'mati_lease'=p_lease::text)
+      AND (u.email IS DISTINCT FROM 'mati-'||p_lease::text||'@example.com'
+       OR u.raw_app_meta_data->>'mati_lease' IS DISTINCT FROM p_lease::text
+       OR u.raw_app_meta_data->>'mati_purpose' IS DISTINCT FROM 'mamoor-mati-hosted-v1'
+       OR (linked IS NOT NULL AND u.id<>linked))
+  ) THEN
+    RAISE EXCEPTION 'MATI read denied';
+  END IF;
   RETURN QUERY
     SELECT u.id::text, u.email::text,
       pg_catalog.jsonb_build_object(
         'mati_lease',u.raw_app_meta_data->>'mati_lease',
         'mati_purpose',u.raw_app_meta_data->>'mati_purpose')
     FROM auth.users u
-    WHERE pg_catalog.lower(u.email)='mati-'||p_lease::text||'@example.com'
-       OR u.id=linked
-       OR u.raw_app_meta_data->>'mati_lease'=p_lease::text
+    WHERE u.email='mati-'||p_lease::text||'@example.com'
+      AND u.raw_app_meta_data->>'mati_lease'=p_lease::text
+      AND u.raw_app_meta_data->>'mati_purpose'='mamoor-mati-hosted-v1'
+      AND (linked IS NULL OR u.id=linked)
     LIMIT 2;
 END;
 $body$;
@@ -46,12 +61,24 @@ CREATE FUNCTION mati_private.count_owned_sessions(p_user uuid)
 RETURNS TABLE (n text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $body$
+DECLARE
+  lease_id uuid;
 BEGIN
-  IF session_user <> 'mati_broker' OR NOT EXISTS (
-    SELECT 1 FROM mati_private.lease l WHERE l.user_id=p_user AND l.state='cleaning'
+  IF session_user <> 'mati_broker' THEN
+    RAISE EXCEPTION 'MATI read denied';
+  END IF;
+  SELECT l.id INTO lease_id FROM mati_private.lease l
+    WHERE l.user_id=p_user AND l.state='cleaning';
+  IF NOT FOUND OR EXISTS (
+    SELECT 1 FROM auth.users u WHERE u.id=p_user AND (
+      u.email IS DISTINCT FROM 'mati-'||lease_id::text||'@example.com'
+      OR u.raw_app_meta_data->>'mati_lease' IS DISTINCT FROM lease_id::text
+      OR u.raw_app_meta_data->>'mati_purpose' IS DISTINCT FROM 'mamoor-mati-hosted-v1')
   ) THEN
     RAISE EXCEPTION 'MATI read denied';
   END IF;
+  -- When the acknowledged owned account has been deleted, count remaining
+  -- sessions for that exact persisted ID only to verify cleanup.
   RETURN QUERY SELECT pg_catalog.count(*)::text FROM auth.sessions s WHERE s.user_id=p_user;
 END;
 $body$;
