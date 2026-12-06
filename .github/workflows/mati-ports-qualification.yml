@@ -5,7 +5,8 @@ on:
     branches: ['batch/EXEC-BATCH-006']
     paths:
       - 'tools/mati/hosted-*.mjs'
-      - 'tools/mati/hosted-state.sql'
+      - 'tools/mati/hosted-*.sql'
+      - 'tools/mati/driver/**'
       - '.github/workflows/mati-ports-qualification.yml'
 permissions:
   contents: read
