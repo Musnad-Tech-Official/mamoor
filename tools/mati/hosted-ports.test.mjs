@@ -267,6 +267,61 @@ async function main() {
     "SELECT count(*)::text AS n FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_schema_privilege(r,'mati_private','USAGE') OR has_table_privilege(r,'mati_private.lease','SELECT') OR has_table_privilege(r,'mati_private.replay','INSERT') OR has_function_privilege(r,'mati_private.find_owned_fixture(uuid)','EXECUTE') OR has_function_privilege(r,'mati_private.count_owned_sessions(uuid)','EXECUTE')",
   );
   assert.equal(priv.n, '0');
+  // A synthetic foreign account is not a MATI fixture. Even a forged lease
+  // referencing that account must not reveal its data or session count.
+  const foreignEmail = 'foreign-' + randomUUID() + '@example.com';
+  const adminHeaders = {
+    apikey: adminKey,
+    'Content-Type': 'application/json',
+  };
+  if (adminKey.split('.').length === 3)
+    adminHeaders.Authorization = 'Bearer ' + adminKey;
+  const foreignResponse = await fetch(origin + '/auth/v1/admin/users', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({
+      email: foreignEmail,
+      password: randomUUID() + randomUUID(),
+      email_confirm: true,
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.ok(foreignResponse.ok);
+  const foreignUser = await foreignResponse.json();
+  const forged = randomUUID();
+  try {
+    await restrictedQuery(
+      "INSERT INTO mati_private.lease (id,run_id,attempt,state,user_id,expires_at) VALUES ($1::uuid,'900','1','cleaning',$2::uuid,clock_timestamp()+interval '5 minutes')",
+      [forged, foreignUser.id],
+    );
+    for (const [statement, args] of [
+      ['SELECT * FROM mati_private.find_owned_fixture($1::uuid)', [forged]],
+      [
+        'SELECT * FROM mati_private.count_owned_sessions($1::uuid)',
+        [foreignUser.id],
+      ],
+    ]) {
+      await assert.rejects(
+        restrictedQuery(statement, args),
+        /^Error: MATI database query rejected$/,
+      );
+    }
+    say('MATI_FORGED_LEASE_FOREIGN_READ_DENIED_PASS');
+  } finally {
+    await psql('DELETE FROM mati_private.lease WHERE id=$1::uuid;', [forged]);
+    const deleted = await fetch(
+      origin + '/auth/v1/admin/users/' + foreignUser.id,
+      {
+        method: 'DELETE',
+        headers: adminHeaders,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    assert.ok(deleted.ok);
+  }
+  assert.deepEqual(await counts(), ['0', '0']);
   assert.equal((await call(broker, '/issue', identity('99'))).status, 409);
   assert.deepEqual(await counts(), ['0', '0']);
   say('MATI_PORTS_PRIVATE_DISABLED_PASS');
