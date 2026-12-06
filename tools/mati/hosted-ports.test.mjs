@@ -493,9 +493,7 @@ async function main() {
   const stale = await mint();
   assert.match(stale, /^[0-9a-f]{64}$/);
   assert.notEqual(stale, expired);
-  await psql(
-    "UPDATE mati_private.lease SET epoch=epoch+1 WHERE run_id='350';",
-  );
+  await psql("UPDATE mati_private.lease SET epoch=epoch+1 WHERE run_id='350';");
   assert.equal((await scheduled(stale)).status, 409);
   const ticket = await mint();
   assert.match(ticket, /^[0-9a-f]{64}$/);
