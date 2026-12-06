@@ -65,14 +65,25 @@ jobs:
             },
           };
           ENTRY
+          # ESM Worker does not depend on an ambient CommonJS require.
+          # Explicitly import only audited Node builtins; reject optional native pg.
+          banner="$(node -e 'const names=["util","util/types","crypto","fs","dns","events","net","tls","stream","string_decoder","path"]; const imports=names.map((n,i)=>"import * as m"+i+" from "+JSON.stringify("node:"+n)+";").join(""); const entries=names.map((n,i)=>JSON.stringify(n)+":m"+i+".default??m"+i).join(","); console.log(imports+"const require=(n)=>{const m={"+entries+"};if(!Object.prototype.hasOwnProperty.call(m,n))throw Error(\"MATI unsupported module\");return m[n]};")')"
           for dst in one two; do
-            "$exe" broker.mjs scheduler.mjs --bundle --platform=node --conditions=workerd --format=esm --target=es2022 --external:cloudflare:* --external:pg-native --out-extension:.js=.mjs --outdir="$dir/$dst" --metafile="$dir/$dst/meta.json" --legal-comments=inline
+            "$exe" broker.mjs scheduler.mjs --bundle --platform=node --conditions=workerd --format=esm --target=es2022 --external:cloudflare:* --external:pg-native --out-extension:.js=.mjs --outdir="$dir/$dst" --metafile="$dir/$dst/meta.json" --legal-comments=inline --minify --banner:js="$banner"
           done
           for n in broker scheduler; do
             cmp "$dir/one/$n.mjs" "$dir/two/$n.mjs"
             node --check "$dir/one/$n.mjs"
+            node --input-type=module -e 'const m=await import(process.argv[1]);const keys=Object.keys(m.default);if(keys.length!==1||keys[0]!==process.argv[2])process.exit(1)' "$dir/one/$n.mjs" "$([ "$n" = broker ] && echo fetch || echo scheduled)"
             test "$(wc -c < "$dir/one/$n.mjs")" -lt 2000000
             sha256sum "$dir/one/$n.mjs" | sed "s|$dir/one/||"
           done
           node -e 'const m=require(process.argv[1]);const inputs=Object.keys(m.inputs);if(!inputs.some(x=>x.includes("pg-cloudflare")&&!x.includes("empty"))) process.exit(1); console.log("MATI_WORKER_PG_CLOUDFLARE_INPUT_PASS"); for(const [k,v] of Object.entries(m.outputs)) console.log(k,JSON.stringify(v.imports))' "$dir/one/meta.json"
+          node -e 'const m=require(process.argv[1]),allowed=new Set(["util","util/types","crypto","fs","dns","events","net","tls","stream","string_decoder","path","pg-native","cloudflare:sockets"]);for(const o of Object.values(m.outputs)) for(const i of o.imports) if(!i.external||!allowed.has(i.path))process.exit(1)' "$dir/one/meta.json"
           echo MATI_WORKER_BUNDLE_REPRODUCIBLE_PASS
+          # Public code only. Emit chunks for reviewed direct API deployment, never credentials.
+          for n in broker scheduler; do
+            echo "MATI_BUNDLE_${n}_BEGIN"
+            base64 -w 120 "$dir/one/$n.mjs"
+            echo "MATI_BUNDLE_${n}_END"
+          done
