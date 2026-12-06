@@ -1,34 +1,78 @@
-name: MATI - bundle toolchain metadata
-# Public metadata only; no package scripts, credentials, deployment, or OIDC.
+name: MATI - deterministic worker bundle qualification
+# Secretless builds only. No deployment, privileged OIDC, or runtime credential.
 on:
   push:
     branches: ['batch/EXEC-BATCH-006']
     paths:
       - '.github/workflows/mati-bundle-metadata.yml'
+      - 'tools/mati/hosted-*.mjs'
+      - 'tools/mati/cloudflare-driver/**'
+      - 'tools/mati/bundle-toolchain/**'
 permissions:
   contents: read
 jobs:
-  metadata:
+  bundle:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22.23.5'
           package-manager-cache: false
-      - name: Resolve audited native bundler candidate without executing it
+      - name: Build twice from frozen dependencies
         shell: bash
         run: |
           set -euo pipefail
           test "$(node --version)" = v22.23.5
-          dir="$RUNNER_TEMP/mati-bundle-metadata"
-          mkdir "$dir"
-          cd "$dir"
-          printf '%s\n' '{"name":"mati-bundle-toolchain","version":"0.0.0","private":true,"dependencies":{"@esbuild/linux-x64":"0.28.2"}}' > package.json
-          npm install --package-lock-only --ignore-scripts --no-fund --no-audit
-          node -e 'const l=require("./package-lock.json"),p=l.packages["node_modules/@esbuild/linux-x64"]; if(Object.keys(l.packages).length!==2||p.version!=="0.28.2"||!p.resolved?.startsWith("https://registry.npmjs.org/@esbuild/linux-x64/")||!/^sha512-[A-Za-z0-9+/]+=*$/.test(p.integrity)) process.exit(1);'
-          echo MATI_BUNDLER_LOCK_BEGIN
-          cat package-lock.json
-          echo MATI_BUNDLER_LOCK_END
-          npm audit --audit-level=moderate
-          echo MATI_BUNDLER_METADATA_PASS
+          dir="$RUNNER_TEMP/mati-bundle"
+          mkdir -p "$dir/build" "$dir/driver" "$dir/one" "$dir/two"
+          cp tools/mati/bundle-toolchain/package*.json "$dir/build/"
+          cp tools/mati/cloudflare-driver/package*.json "$dir/driver/"
+          for dep in build driver; do
+            (cd "$dir/$dep"; npm ci --ignore-scripts --no-fund; npm audit --audit-level=moderate)
+          done
+          exe="$dir/build/node_modules/@esbuild/linux-x64/bin/esbuild"
+          test "$("$exe" --version)" = 0.28.2
+          cp tools/mati/hosted-*.mjs "$dir/driver/"
+          cd "$dir/driver"
+          cat > broker.mjs <<'ENTRY'
+          import { Client } from 'pg';
+          import { createCloudflareBroker } from './hosted-cloudflare.mjs';
+          export default {
+            async fetch(request, env) {
+              return createCloudflareBroker({
+                Client,
+                policy: env.MATI_POLICY,
+                brokerOrigin: env.MATI_BROKER_ORIGIN,
+                authOrigin: env.MATI_AUTH_ORIGIN,
+                publishableKey: env.MATI_PUBLISHABLE_KEY,
+              }).fetch(request, env);
+            },
+          };
+          ENTRY
+          cat > scheduler.mjs <<'ENTRY'
+          import { Client } from 'pg';
+          import { createCloudflareScheduler } from './hosted-cloudflare.mjs';
+          export default {
+            async scheduled(controller, env) {
+              await createCloudflareScheduler({
+                Client,
+                brokerOrigin: env.MATI_BROKER_ORIGIN,
+              }).scheduled(controller, env);
+            },
+          };
+          ENTRY
+          for dst in one two; do
+            "$exe" broker.mjs scheduler.mjs --bundle --platform=node --conditions=workerd --format=esm --target=es2022 --external:cloudflare:* --external:pg-native --out-extension:.js=.mjs --outdir="$dir/$dst" --metafile="$dir/$dst/meta.json" --legal-comments=inline
+          done
+          for n in broker scheduler; do
+            cmp "$dir/one/$n.mjs" "$dir/two/$n.mjs"
+            node --check "$dir/one/$n.mjs"
+            test "$(wc -c < "$dir/one/$n.mjs")" -lt 2000000
+            sha256sum "$dir/one/$n.mjs" | sed "s|$dir/one/||"
+          done
+          node -e 'const m=require(process.argv[1]);const inputs=Object.keys(m.inputs);if(!inputs.some(x=>x.includes("pg-cloudflare")&&!x.includes("empty"))) process.exit(1); console.log("MATI_WORKER_PG_CLOUDFLARE_INPUT_PASS"); for(const [k,v] of Object.entries(m.outputs)) console.log(k,JSON.stringify(v.imports))' "$dir/one/meta.json"
+          echo MATI_WORKER_BUNDLE_REPRODUCIBLE_PASS
