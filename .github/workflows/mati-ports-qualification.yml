@@ -86,7 +86,5 @@ jobs:
           node --check tools/mati/hosted-ports.mjs
           node --check tools/mati/hosted-ports.test.mjs
           node --check tools/mati/hosted-query.mjs
-          MATI_LOCAL_GATEWAY="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' supabase_db_mati)"
-          export MATI_LOCAL_GATEWAY
-          test -n "$MATI_LOCAL_GATEWAY"
+          node --check tools/mati/hosted-worker.mjs
           timeout 240 node tools/mati/hosted-ports.test.mjs "$RUNNER_TEMP/mati-ports-status.json" "$RUNNER_TEMP/mati-driver"
