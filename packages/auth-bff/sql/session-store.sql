@@ -1,5 +1,6 @@
 -- Candidate private server session storage. Do not apply to a hosted project.
 begin;
+create role mamoor_bff_runtime nologin noinherit nobypassrls;
 create schema mamoor_auth_private;
 revoke all on schema mamoor_auth_private from public, anon, authenticated, service_role;
 create table mamoor_auth_private.sessions (
@@ -12,4 +13,8 @@ create table mamoor_auth_private.sessions (
 );
 alter table mamoor_auth_private.sessions enable row level security;
 revoke all on table mamoor_auth_private.sessions from public, anon, authenticated, service_role;
+grant usage on schema mamoor_auth_private to mamoor_bff_runtime;
+grant select, insert, update, delete on mamoor_auth_private.sessions to mamoor_bff_runtime;
+create policy mamoor_bff_runtime_access on mamoor_auth_private.sessions
+  for all to mamoor_bff_runtime using (true) with check (true);
 commit;

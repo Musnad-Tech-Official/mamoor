@@ -57,6 +57,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/mati-cli.tar.gz" -C "$RUNNER_TEMP/mati-bin"
           test -x "$RUNNER_TEMP/mati-bin/supabase"
           echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
+          npm ci --prefix "$GITHUB_WORKSPACE/tools/mati/driver" --ignore-scripts
+          git diff --exit-code -- tools/mati/driver/package-lock.json
           docker info >/dev/null
           command -v psql >/dev/null
           echo MATI_TOOLCHAIN_PASS
@@ -290,4 +292,5 @@ jobs:
           timeout 150 node --experimental-strip-types apps/universal/tests/.mati-auth-probe.mjs "$RUNNER_TEMP/mati-status.json"
           echo MATI_REPEAT_AFTER_FAILURE_PASS
           timeout 150 node apps/universal/tests/mati-bff.integration.mjs "$RUNNER_TEMP/mati-status.json"
+          timeout 150 node apps/universal/tests/mati-durable.integration.mjs "$RUNNER_TEMP/mati-status.json"
           timeout 150 node apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json"
