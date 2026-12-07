@@ -74,6 +74,7 @@ async function readBoundedJson(request) {
   const reader = request.body.getReader();
   const chunks = [];
   let size = 0;
+  let reads = 0;
   let timer;
   let complete = false;
   const timeout = new Promise((_, reject) => {
@@ -83,6 +84,7 @@ async function readBoundedJson(request) {
     for (;;) {
       const item = await Promise.race([reader.read(), timeout]);
       if (item.done) break;
+      if (++reads > MAX_BODY) throw new Error('Body rejected');
       if (item.value.byteLength === 0) continue;
       size += item.value.byteLength;
       if (size > MAX_BODY) throw new Error('Body rejected');

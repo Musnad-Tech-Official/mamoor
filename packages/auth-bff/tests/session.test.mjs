@@ -189,13 +189,13 @@ test('idle and absolute expiry prevent identity restoration', async () => {
   assert.equal(f.count(), 1);
   const other = fixture();
   const second = await other.login();
-  for (let i = 0; i < 32; i++) {
+  for (let i = 0; i < 34; i++) {
     other.advance(14 * 60 * 1000);
     assert.equal((await other.send('restore', {}, second)).status, 200);
   }
-  other.advance(8 * 60 * 1000);
+  other.advance(3 * 60 * 1000);
   assert.equal((await other.send('restore', {}, second)).status, 200);
-  other.advance(10 * 60 * 1000);
+  other.advance(60 * 1000);
   assert.deepEqual(await (await other.send('restore', {}, second)).json(), {
     kind: 'signed-out',
   });
