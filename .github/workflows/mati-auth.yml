@@ -1,0 +1,258 @@
+name: MATI - isolated Auth lifecycle
+# Real Supabase Auth and Postgres on a disposable GitHub-hosted runner.
+# Never grant this workflow hosted credentials or a deployment environment.
+on:
+  push:
+    branches: [main, 'batch/EXEC-BATCH-006']
+    paths:
+      - '.github/workflows/mati-auth.yml'
+      - 'apps/universal/src/lib/auth/**'
+      - 'apps/universal/tests/**'
+      - 'apps/universal/package.json'
+      - 'packages/config/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mati-auth.yml'
+      - 'apps/universal/src/lib/auth/**'
+      - 'apps/universal/tests/**'
+      - 'apps/universal/package.json'
+      - 'packages/config/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mati-local-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Install frozen dependencies and verified CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+          mkdir -p "$RUNNER_TEMP/mati-bin"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 "https://github.com/supabase/cli/releases/download/v2.122.1/supabase_2.122.1_linux_amd64.tar.gz" -o "$RUNNER_TEMP/mati-cli.tar.gz"
+          echo "3e54b98e5ead7be0a3b0753526833d4cc9a55304e4d57da0d72f1efc342738ea  $RUNNER_TEMP/mati-cli.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/mati-cli.tar.gz" -C "$RUNNER_TEMP/mati-bin"
+          test -x "$RUNNER_TEMP/mati-bin/supabase"
+          echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
+          docker info >/dev/null
+          command -v psql >/dev/null
+          echo MATI_TOOLCHAIN_PASS
+      - name: Run isolated Auth lifecycle and teardown
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_SERVICE_ROLE_KEY
+          test "$(supabase --version | tail -1)" = 2.122.1
+          repo="$GITHUB_WORKSPACE"
+          dir="$RUNNER_TEMP/mati"
+          mkdir "$dir"
+          cd "$dir"
+          cleanup() {
+            result=$?
+            trap - EXIT
+            cd "$dir"
+            if supabase stop --no-backup >"$RUNNER_TEMP/mati-stop.log" 2>&1; then
+              echo MATI_STACK_STOP_PASS
+            else
+              echo MATI_STACK_STOP_FAILED
+              result=1
+            fi
+            rm -f "$repo/apps/universal/tests/.mati-auth-probe.mjs" "$RUNNER_TEMP/mati-status.json" "$RUNNER_TEMP/mati-start.log" "$RUNNER_TEMP/mati-stop.log" "$RUNNER_TEMP/mati-intentional-failure.log"
+            if docker ps -a --format '{{.Names}}' | grep -E '^supabase_.*_mati$'; then
+              echo MATI_STACK_CONTAINERS_REMAIN
+              result=1
+            fi
+            if docker volume ls --format '{{.Name}}' | grep -E '^supabase_.*_mati$'; then
+              echo MATI_STACK_VOLUMES_REMAIN
+              result=1
+            fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          supabase init --help >/dev/null
+          supabase start --help >/dev/null
+          supabase stop --help >/dev/null
+          supabase init >"$RUNNER_TEMP/mati-start.log" 2>&1
+          if ! supabase start >>"$RUNNER_TEMP/mati-start.log" 2>&1; then
+            echo MATI_STACK_START_FAILED
+            exit 1
+          fi
+          supabase status -o json >"$RUNNER_TEMP/mati-status.json" 2>>"$RUNNER_TEMP/mati-start.log"
+          echo MATI_STACK_STARTED
+          cd "$repo"
+          cat > apps/universal/tests/.mati-auth-probe.mjs <<'MATI_JS'
+          import { randomBytes, randomUUID } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { createClient } from '@supabase/supabase-js';
+          import { createIdentityController } from '../src/lib/auth/controller.ts';
+          import { createSecureSessionStorage, NATIVE_SESSION_KEY, NATIVE_STORAGE_KEYS } from '../src/lib/auth/secure-storage.ts';
+          import { createSdkTransport } from '../src/lib/auth/sdk-transport.ts';
+          
+          const emit = (stage) => process.stdout.write(stage + '\n');
+          for (const name of ['log','info','warn','error','debug','trace']) console[name] = () => {};
+          const check = (condition) => { if (!condition) throw Error('MATI assertion'); };
+          const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const origin = new URL(status.API_URL).origin;
+          check(origin === 'http://127.0.0.1:54321' || origin === 'http://localhost:54321');
+          check(new URL(status.API_URL).pathname === '/');
+          const db = new URL(status.DB_URL);
+          check(['127.0.0.1','localhost'].includes(db.hostname) && db.protocol === 'postgresql:' && db.port === '54322');
+          const adminKey = status.SECRET_KEY ?? status.SERVICE_ROLE_KEY;
+          const userKey = status.PUBLISHABLE_KEY ?? status.ANON_KEY;
+          check(typeof adminKey === 'string' && typeof userKey === 'string' && adminKey !== userKey);
+          const email = 'mati-' + randomUUID() + '@example.com';
+          const password = randomBytes(32).toString('base64url') + 'aA1!';
+          const wrong = randomBytes(32).toString('base64url') + 'bB2!';
+          const store = new Map();
+          const port = {
+            getItem: async k => store.get(k) ?? null,
+            setItem: async (k,v) => { store.set(k,v); },
+            removeItem: async k => { store.delete(k); },
+          };
+          const options = { persistSession:false, autoRefreshToken:false, detectSessionInUrl:false };
+          const localFetch = (admin) => async (input, init) => {
+            const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+            const method = init?.method ?? input?.method ?? 'GET';
+            check(url.origin === origin);
+            const adminPath = url.pathname === '/auth/v1/admin/users' ||
+              /^\/auth\/v1\/admin\/users\/[0-9a-f-]{36}$/i.test(url.pathname);
+            const userPath = (url.pathname === '/auth/v1/user' && method === 'GET') ||
+              (url.pathname === '/auth/v1/token' && method === 'POST' &&
+                ['password','refresh_token'].includes(url.searchParams.get('grant_type'))) ||
+              (url.pathname === '/auth/v1/logout' && method === 'POST' &&
+                url.searchParams.get('scope') === 'local');
+            check(admin ? adminPath : userPath);
+            return fetch(input, { ...init, redirect:'error', signal:AbortSignal.timeout(15000) });
+          };
+          const admin = createClient(origin, adminKey, { global:{ fetch:localFetch(true) }, auth:options });
+          function counts() {
+            const out = execFileSync('psql', ['-X','-A','-t','-q','-v','ON_ERROR_STOP=1',status.DB_URL,
+              '-c',"select (select count(*) from auth.users)::text || ',' || (select count(*) from auth.sessions)::text;"],
+              {encoding:'utf8', stdio:['ignore','pipe','ignore'], timeout:15000});
+            return out.trim();
+          }
+          function make() {
+            const storage = createSecureSessionStorage(port);
+            const client = createClient(origin, userKey, {
+              global:{fetch:localFetch(false)},
+              auth:{...options, storage, storageKey:NATIVE_SESSION_KEY,persistSession:true,flowType:'pkce'},
+            });
+            return createIdentityController(createSdkTransport(client.auth,async()=>{
+              let failed=false;
+              for (const k of NATIVE_STORAGE_KEYS) {
+                try { await storage.removeItem(k); } catch { failed=true; }
+              }
+              check(!failed);
+            }));
+          }
+          let id, controller, loggedOut=false, created=false, success=false, clean=false;
+          function verifyIdentity(c) {
+            const state=c.state();
+            check(state.kind==='identity-verified' && state.userId===id &&
+              Object.keys(state).sort().join(',')==='kind,userId' && Object.isFrozen(state));
+          }
+          try {
+            check(counts()==='0,0');
+            emit('MATI_BASELINE_EMPTY_PASS');
+            const result=await admin.auth.admin.createUser({email,password,email_confirm:true});
+            check(!result.error && result.data.user?.email===email);
+            id=result.data.user.id;
+            created=true;
+            check(counts()==='1,0');
+            emit('MATI_FIXTURE_CREATED_PASS');
+            controller=make();
+            check(!await controller.restore() && controller.state().kind==='signed-out');
+            check(!await controller.signIn(email,wrong) && controller.state().kind==='signed-out' && store.size===0);
+            emit('MATI_INVALID_CREDENTIALS_PASS');
+            check(await controller.signIn(email,password));
+            verifyIdentity(controller);
+            check(store.size>0 && counts()==='1,1');
+            emit('MATI_SIGN_IN_PASS');
+            if (process.argv[3] === '--inject-failure') {
+              emit('MATI_INTENTIONAL_FAILURE_AFTER_SIGN_IN');
+              throw Error('intentional qualification failure');
+            }
+            controller=make();
+            check(await controller.restore());
+            verifyIdentity(controller);
+            emit('MATI_RESTORE_PASS');
+            check(await controller.restore());
+            verifyIdentity(controller);
+            emit('MATI_REVALIDATE_PASS');
+            const logout=controller.signOut();
+            check(controller.state().kind==='blocked');
+            check(await logout && controller.state().kind==='signed-out' && store.size===0);
+            loggedOut=true;
+            const after=make();
+            check(!await after.restore() && after.state().kind==='signed-out');
+            check(counts()==='1,0');
+            emit('MATI_LOGOUT_SESSION_REVOKED_PASS');
+            success=true;
+          } catch {
+            emit('MATI_TEST_FAILED');
+          } finally {
+            try {
+              if (controller && !loggedOut) {
+                let revoked = false;
+                try {
+                  revoked = await controller.signOut() && store.size === 0 && counts() === '1,0';
+                } catch { /* deletion still required */ }
+                emit(revoked ? 'MATI_FAILURE_SESSION_CLEANUP_PASS' : 'MATI_FAILURE_SESSION_CLEANUP_UNCONFIRMED');
+              }
+              if (!created) {
+                const result=await admin.auth.admin.listUsers({page:1,perPage:20});
+                check(!result.error);
+                const match=result.data.users.find(u=>u.email===email);
+                if (match) id=match.id;
+              }
+              if (id) {
+                const result=await admin.auth.admin.deleteUser(id);
+                check(!result.error);
+              }
+              const remaining=await admin.auth.admin.listUsers({page:1,perPage:20});
+              check(!remaining.error && remaining.data.users.length===0 && counts()==='0,0' && store.size===0);
+              clean=true;
+              emit('MATI_FIXTURE_CLEANUP_PASS');
+            } catch { emit('MATI_FIXTURE_CLEANUP_UNCONFIRMED'); }
+          }
+          if (!success || !clean) process.exitCode=1;
+          else emit('MATI_REAL_LOCAL_AUTH_LIFECYCLE_PASS');
+          MATI_JS
+          node --check apps/universal/tests/.mati-auth-probe.mjs
+          failure_log="$RUNNER_TEMP/mati-intentional-failure.log"
+          code=0
+          timeout 150 node --experimental-strip-types apps/universal/tests/.mati-auth-probe.mjs "$RUNNER_TEMP/mati-status.json" --inject-failure >"$failure_log" || code=$?
+          grep -E '^MATI_[A-Z_]+$' "$failure_log"
+          test "$code" = 1
+          grep -Fxq MATI_INTENTIONAL_FAILURE_AFTER_SIGN_IN "$failure_log"
+          grep -Fxq MATI_TEST_FAILED "$failure_log"
+          grep -Fxq MATI_FAILURE_SESSION_CLEANUP_PASS "$failure_log"
+          grep -Fxq MATI_FIXTURE_CLEANUP_PASS "$failure_log"
+          if grep -Eq '^MATI_.*UNCONFIRMED$|^MATI_REAL_LOCAL_AUTH_LIFECYCLE_PASS$' "$failure_log"; then exit 1; fi
+          rm -f "$failure_log"
+          echo MATI_EXPECTED_FAILURE_CLEANUP_VERIFIED
+          timeout 150 node --experimental-strip-types apps/universal/tests/.mati-auth-probe.mjs "$RUNNER_TEMP/mati-status.json"
+          echo MATI_REPEAT_AFTER_FAILURE_PASS
