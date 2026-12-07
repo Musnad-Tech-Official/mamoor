@@ -1,7 +1,7 @@
 /* global Response:readonly */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createWebIdentityTransport } from '../src/lib/auth/web-transport.ts';
+import { createWebAuthActions, createWebIdentityTransport } from '../src/lib/auth/web-transport.ts';
 import { createIdentityLifecycle } from '../src/lib/auth/lifecycle.ts';
 import { createIdentityController } from '../src/lib/auth/controller.ts';
 
@@ -161,4 +161,38 @@ test('external session work is serialized with logout and cannot republish stale
   assert.equal(await logout, true);
   assert.deepEqual(events, ['action-start', 'action-end', 'logout']);
   assert.equal(ui.state().kind, 'signed-out');
+});
+
+test('web account actions accept only route-specific token-free results', async () => {
+  const factorId = '22222222-2222-4222-8222-222222222222';
+  const replies = {
+    'recovery/request': {kind:'request-accepted'},
+    'activation/consume': {kind:'password-updated'},
+    'recovery/consume': {kind:'password-updated'},
+    'mfa/status': {kind:'mfa-status',level:'aal1',nextLevel:'aal2',factorIds:[factorId]},
+    'mfa/enroll': {kind:'mfa-enrollment',factorId,secret:'A'.repeat(32)},
+    'mfa/verify': {kind:'mfa-verified',level:'aal2'},
+  };
+  const seen = [];
+  const actions = createWebAuthActions(origin, async (url, options) => {
+    const path = url.slice((origin + '/auth/').length);
+    seen.push(path);
+    assert.equal(options.credentials,'same-origin');
+    assert.equal(options.headers['x-mamoor-auth'],'1');
+    assert.equal(Object.hasOwn(options.headers,'authorization'),false);
+    return response(url,replies[path]);
+  });
+  assert.equal(await actions.requestRecovery('a@b.test'),true);
+  assert.equal(await actions.activate('synthetic','password'),true);
+  assert.equal(await actions.resetPassword('synthetic','password'),true);
+  assert.deepEqual(await actions.inspectMfa(),{level:'aal1',nextLevel:'aal2',factorIds:[factorId]});
+  assert.deepEqual(await actions.enrollMfa(),{factorId,secret:'A'.repeat(32)});
+  assert.equal(await actions.verifyMfa('bad','123456'),false);
+  assert.equal(await actions.verifyMfa(factorId,'bad'),false);
+  assert.equal(await actions.verifyMfa(factorId,'123456'),true);
+  assert.deepEqual(seen,Object.keys(replies));
+  const poisoned = createWebAuthActions(origin,async (url)=>response(url,{kind:'password-updated',access_token:'reject'}));
+  assert.equal(await poisoned.activate('synthetic','password'),false);
+  const leaked = createWebAuthActions(origin,async (url)=>response(url,{...replies['mfa/status'],secret:'reject'}));
+  assert.equal(await leaked.inspectMfa(),null);
 });
