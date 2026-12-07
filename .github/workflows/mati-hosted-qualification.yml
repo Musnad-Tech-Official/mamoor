@@ -29,7 +29,92 @@ jobs:
           test "$REPO" = Musnad-Tech-Official/mamoor
           test "$REF" = refs/heads/batch/EXEC-BATCH-006
           if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
-            echo MATI_HOSTED_INITIAL_GATE_NO_NETWORK
+            echo MATI_HOSTED_INITIAL_GATE_NO_BROKER
+          fi
+      - name: Verify actual GitHub OIDC identity without contacting Broker
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'MATI_OIDC'
+          import { createPublicKey, verify } from 'node:crypto';
+          const say = (s) => process.stdout.write(s + '\n');
+          const check = (condition, name) => {
+            if (!condition) {
+              say('MATI_OIDC_' + name + '_FAIL');
+              throw Error('qualification stopped');
+            }
+            say('MATI_OIDC_' + name + '_PASS');
+          };
+          try {
+            const endpoint = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            check(endpoint.protocol === 'https:' &&
+              endpoint.hostname.endsWith('.actions.githubusercontent.com') &&
+              endpoint.username === '' && endpoint.password === '' &&
+              endpoint.port === '', 'ENDPOINT');
+            const audience = 'urn:mamoor:mati:hosted:qualification';
+            endpoint.searchParams.set('audience', audience);
+            const response = await fetch(endpoint, {
+              headers: { Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+              redirect: 'error', signal: AbortSignal.timeout(10000),
+            });
+            check(response.ok, 'TOKEN_ENDPOINT');
+            const token = (await response.json()).value;
+            check(typeof token === 'string' && token.length < 16000, 'TOKEN_SHAPE');
+            const parts = token.split('.');
+            check(parts.length === 3, 'TOKEN_SEGMENTS');
+            const h = JSON.parse(Buffer.from(parts[0], 'base64url'));
+            const c = JSON.parse(Buffer.from(parts[1], 'base64url'));
+            const expected = {
+              iss: 'https://token.actions.githubusercontent.com',
+              aud: audience,
+              repository: 'Musnad-Tech-Official/mamoor',
+              repository_id: '1475996320',
+              repository_owner: 'Musnad-Tech-Official',
+              repository_owner_id: '330626414',
+              ref: 'refs/heads/batch/EXEC-BATCH-006',
+              ref_type: 'branch',
+              event_name: 'push',
+              runner_environment: 'github-hosted',
+              workflow_ref: 'Musnad-Tech-Official/mamoor/.github/workflows/mati-hosted-qualification.yml@refs/heads/batch/EXEC-BATCH-006',
+              workflow_sha: process.env.GITHUB_SHA,
+              sha: process.env.GITHUB_SHA,
+              run_id: process.env.GITHUB_RUN_ID,
+              run_attempt: process.env.GITHUB_RUN_ATTEMPT,
+            };
+            for (const [key, value] of Object.entries(expected))
+              check(c[key] === value, key.toUpperCase());
+            check([
+              'repo:Musnad-Tech-Official/mamoor:ref:refs/heads/batch/EXEC-BATCH-006',
+              'repo:Musnad-Tech-Official@330626414/mamoor@1475996320:ref:refs/heads/batch/EXEC-BATCH-006',
+            ].includes(c.sub), 'SUBJECT');
+            const now = Math.floor(Date.now() / 1000);
+            check(Number.isSafeInteger(c.iat) && Number.isSafeInteger(c.nbf) &&
+              Number.isSafeInteger(c.exp) && c.iat <= now + 30 && c.nbf <= now + 30 &&
+              c.exp > now && c.iat >= now - 600 && c.exp > c.iat &&
+              c.exp > c.nbf && c.exp - c.iat <= 600, 'TIMING');
+            check(typeof c.jti === 'string' && c.jti.length > 0 && c.jti.length <= 256, 'JTI');
+            check(h.alg === 'RS256' && typeof h.kid === 'string' &&
+              h.kid.length > 0 && h.kid.length < 256 &&
+              !['jku', 'jwk', 'x5u', 'crit'].some(k => k in h), 'HEADER');
+            const jwks = await fetch('https://token.actions.githubusercontent.com/.well-known/jwks', {
+              redirect: 'error', signal: AbortSignal.timeout(10000),
+            });
+            check(jwks.ok, 'JWKS');
+            const keys = (await jwks.json()).keys;
+            const candidates = keys.filter(k => k.kid === h.kid &&
+              k.kty === 'RSA' && (!k.alg || k.alg === 'RS256') && (!k.use || k.use === 'sig'));
+            check(candidates.length === 1, 'KEY');
+            check(verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]),
+              createPublicKey({ key: candidates[0], format: 'jwk' }),
+              Buffer.from(parts[2], 'base64url')), 'SIGNATURE');
+            say('MATI_OIDC_ACTUAL_IDENTITY_PASS');
+          } catch {
+            say('MATI_OIDC_STOP');
+            process.exitCode = 1;
+          }
+          MATI_OIDC
+          if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            echo MATI_HOSTED_INITIAL_GATE_NO_BROKER
             exit 1
           fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -84,6 +169,7 @@ jobs:
               headers: { Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
               redirect: 'error', signal: AbortSignal.timeout(10000),
             });
+            say(r.ok ? 'MATI_HOSTED_OIDC_HTTP_PASS' : 'MATI_HOSTED_OIDC_HTTP_FAIL');
             requireCheck(r.ok);
             const result = await r.json();
             requireCheck(typeof result.value === 'string' && result.value.length < 16000);
@@ -91,11 +177,15 @@ jobs:
           }
           async function broker(path) {
             requireCheck(['/issue', '/cleanup'].includes(path));
-            return fetch(origin + path, {
+            const token = await githubToken();
+            say(path === '/issue' ? 'MATI_HOSTED_ISSUE_REQUEST' : 'MATI_HOSTED_CLEANUP_REQUEST');
+            const response = await fetch(origin + path, {
               method: 'POST',
-              headers: { Authorization: 'Bearer ' + await githubToken() },
+              headers: { Authorization: 'Bearer ' + token },
               redirect: 'error', signal: AbortSignal.timeout(45000),
             });
+            say('MATI_HOSTED_HTTP_' + response.status);
+            return response;
           }
           const map = new Map();
           const port = {
