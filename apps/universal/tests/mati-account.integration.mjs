@@ -100,7 +100,10 @@ async function main() {
       (path === '/auth/v1/factors' && method === 'POST') ||
       (/^\/auth\/v1\/factors\/[0-9a-f-]{36}\/(challenge|verify)$/i.test(path) &&
         method === 'POST');
-    check(admin ? adminPath : userPath);
+    if (!(admin ? adminPath : userPath)) {
+      emit('MATI_ACCOUNT_UNEXPECTED_AUTH_ROUTE');
+      throw new Error('Unexpected Auth route');
+    }
     return fetch(input, {
       ...init,
       redirect: 'error',
@@ -245,12 +248,15 @@ async function main() {
     check(!signin.error && signin.data.user?.id === userId);
     active = signin.data.session;
     check(active && counts() === '1,1');
+    emit('MATI_MFA_SIGN_IN_PASS');
     const level = await assurance.inspect(active, userId);
     check(level.kind === 'verified' && level.level === 'aal1');
     active = level.session;
+    emit('MATI_MFA_AAL1_PASS');
     const enrollment = await assurance.enroll(active, userId);
     check(enrollment.kind === 'enrollment');
     active = enrollment.session;
+    emit('MATI_MFA_ENROLL_PASS');
     const correct = totp(enrollment.secret);
     const incorrect = correct === '000000' ? '111111' : '000000';
     check(
