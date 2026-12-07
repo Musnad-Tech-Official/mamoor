@@ -1,0 +1,431 @@
+import { APP_NAME, APP_NAME_AR } from '@mamoor/config';
+import { control, fontFamily, radii, spacing, typeScale } from '@mamoor/ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AppState,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import type {
+  createIdentityController,
+  IdentityState,
+} from '../../lib/auth/controller';
+import { createIdentityLifecycle } from '../../lib/auth/lifecycle';
+import { useFontStatus } from '../../providers/FontProvider';
+import { useTheme } from '../../providers/ThemeProvider';
+
+type Identity = ReturnType<typeof createIdentityController>;
+type Lifecycle = ReturnType<typeof createIdentityLifecycle>;
+type Mode = 'login' | 'activate' | 'forgot' | 'reset' | 'mfa';
+
+/** UI actions must implement their own trusted transport and session binding.
+ * They return only a generic outcome, never provider session credentials. */
+export type AuthScreenActions = {
+  requestRecovery(email: string): Promise<boolean>;
+  activate(tokenHash: string, password: string): Promise<boolean>;
+  resetPassword(tokenHash: string, password: string): Promise<boolean>;
+  verifyMfa(code: string): Promise<boolean>;
+};
+
+const copy = {
+  ar: {
+    language: 'English',
+    login: 'تسجيل الدخول',
+    activate: 'تفعيل الحساب',
+    forgot: 'نسيت كلمة المرور؟',
+    reset: 'إعادة تعيين كلمة المرور',
+    mfa: 'التحقق متعدد العوامل',
+    email: 'البريد الإلكتروني',
+    password: 'كلمة المرور',
+    newPassword: 'كلمة المرور الجديدة',
+    token: 'رمز التفعيل أو الاستعادة',
+    code: 'رمز التحقق',
+    submit: 'متابعة',
+    back: 'العودة إلى تسجيل الدخول',
+    checking: 'جارٍ التحقق من الجلسة…',
+    blocked: 'الوصول غير متاح حاليًا.',
+    verified: 'تم التحقق من الهوية',
+    noAccess: 'التحقق من الهوية لا يمنح صلاحية الوصول إلى بيانات المساجد.',
+    logout: 'تسجيل الخروج',
+    recheck: 'إعادة التحقق',
+    generic: 'تعذر إتمام العملية. تحقق من البيانات وحاول مجددًا.',
+    recovery: 'إذا كان الحساب مؤهلًا، فستصلك تعليمات الاستعادة.',
+    updated: 'تم تحديث كلمة المرور. سجل الدخول من جديد.',
+    mfaSuccess: 'تم التحقق. ما زال الوصول يتطلب الصلاحيات المعتمدة.',
+    unavailable: 'هذه الخدمة غير مفعلة حاليًا.',
+  },
+  en: {
+    language: 'العربية',
+    login: 'Sign in',
+    activate: 'Activate account',
+    forgot: 'Forgot password?',
+    reset: 'Reset password',
+    mfa: 'Multi-factor verification',
+    email: 'Email address',
+    password: 'Password',
+    newPassword: 'New password',
+    token: 'Activation or recovery token',
+    code: 'Verification code',
+    submit: 'Continue',
+    back: 'Back to sign in',
+    checking: 'Verifying session…',
+    blocked: 'Access is currently unavailable.',
+    verified: 'Identity verified',
+    noAccess: 'Verified identity does not grant access to mosque data.',
+    logout: 'Sign out',
+    recheck: 'Recheck session',
+    generic: 'Could not complete the operation. Check your details and try again.',
+    recovery: 'If the account is eligible, recovery instructions will be sent.',
+    updated: 'Password updated. Sign in again.',
+    mfaSuccess: 'Verified. Access still requires authorized permissions.',
+    unavailable: 'This service is not enabled.',
+  },
+} as const;
+
+type Message = 'generic' | 'recovery' | 'updated' | 'mfaSuccess' | 'unavailable';
+
+export function AuthScreen({
+  identity,
+  actions,
+}: {
+  identity: Identity;
+  actions?: AuthScreenActions;
+}) {
+  const { colors } = useTheme();
+  const fontStatus = useFontStatus();
+  const [language, setLanguage] = useState<'ar' | 'en'>('ar');
+  const [state, setState] = useState<IdentityState>({ kind: 'blocked' });
+  const [mode, setMode] = useState<Mode>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [token, setToken] = useState('');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Message | null>(null);
+  const life = useRef<Lifecycle | null>(null);
+  const epoch = useRef(0);
+  const working = useRef(false);
+  const active = useRef(false);
+  const text = copy[language];
+  const align = language === 'ar' ? 'right' : 'left';
+
+  const invalidate = useCallback(() => {
+    ++epoch.current;
+    working.current = false;
+    setBusy(false);
+    setPassword('');
+    setToken('');
+    setCode('');
+    setMessage(null);
+  }, []);
+
+  useEffect(() => {
+    const lifecycle = createIdentityLifecycle(identity, setState);
+    life.current = lifecycle;
+    const changed = (next: string) => {
+      if (next === 'active') {
+        active.current = true;
+        void lifecycle.foreground();
+      } else {
+        active.current = false;
+        invalidate();
+        setMode('login');
+        lifecycle.background();
+      }
+    };
+    changed(AppState.currentState ?? 'inactive');
+    const listener = AppState.addEventListener('change', changed);
+    return () => {
+      listener.remove();
+      active.current = false;
+      ++epoch.current;
+      working.current = false;
+      lifecycle.dispose();
+      life.current = null;
+    };
+  }, [identity, invalidate]);
+
+  function navigate(next: Mode) {
+    invalidate();
+    setMode(next);
+  }
+
+  async function submit() {
+    if (!active.current || working.current) return;
+    if (mode === 'mfa' && state.kind !== 'identity-verified') return;
+    if (mode !== 'mfa' && state.kind !== 'signed-out') return;
+    const lifecycle = life.current;
+    if (!lifecycle) return;
+    const currentMode = mode;
+    const entered = { email, password, token, code };
+    setPassword('');
+    setToken('');
+    setCode('');
+    setMessage(null);
+    const ticket = ++epoch.current;
+    working.current = true;
+    setBusy(true);
+    let result: Message | null = null;
+    let returnToLogin = false;
+    try {
+      if (currentMode === 'login') {
+        if (!(await lifecycle.signIn(entered.email, entered.password)))
+          result = 'generic';
+      } else if (!actions) {
+        result = 'unavailable';
+      } else if (currentMode === 'forgot') {
+        try {
+          await actions.requestRecovery(entered.email);
+        } catch {
+          // Keep the same public response for existing or unknown accounts.
+        }
+        result = 'recovery';
+      } else if (currentMode === 'activate' || currentMode === 'reset') {
+        const ok =
+          currentMode === 'activate'
+            ? await actions.activate(entered.token, entered.password)
+            : await actions.resetPassword(entered.token, entered.password);
+        result = ok ? 'updated' : 'generic';
+        returnToLogin = ok;
+      } else {
+        const ok = await actions.verifyMfa(entered.code);
+        if (ok) await lifecycle.foreground();
+        result = ok ? 'mfaSuccess' : 'generic';
+      }
+    } catch {
+      result = currentMode === 'forgot' ? 'recovery' : 'generic';
+    } finally {
+      if (active.current && epoch.current === ticket) {
+        working.current = false;
+        setBusy(false);
+        setMessage(result);
+        if (returnToLogin) setMode('login');
+      }
+    }
+  }
+
+  function logout() {
+    invalidate();
+    setMode('login');
+    void life.current?.signOut();
+  }
+
+  function action(label: string, onPress: () => void, disabled = false) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={onPress}
+        style={[
+          styles.button,
+          { backgroundColor: colors.action, opacity: disabled ? 0.5 : 1 },
+        ]}
+      >
+        <Text
+          style={[
+            styles.buttonText,
+            {
+              color: colors.onAction,
+              fontFamily: fontFamily(language, 'body', fontStatus),
+            },
+          ]}
+        >
+          {label}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  function field(
+    label: string,
+    value: string,
+    onChangeText: (value: string) => void,
+    secure = false,
+    numeric = false,
+  ) {
+    return (
+      <View style={styles.field}>
+        <Text style={[styles.body, { color: colors.text, textAlign: align }]}>
+          {label}
+        </Text>
+        <TextInput
+          accessibilityLabel={label}
+          value={value}
+          onChangeText={onChangeText}
+          editable={!busy}
+          secureTextEntry={secure}
+          keyboardType={numeric ? 'number-pad' : 'default'}
+          autoCapitalize="none"
+          autoCorrect={false}
+          maxLength={numeric ? 6 : 1024}
+          style={[
+            styles.input,
+            {
+              color: colors.text,
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              textAlign: align,
+              fontFamily: fontFamily(language, 'body', fontStatus),
+            },
+          ]}
+        />
+      </View>
+    );
+  }
+
+  const verified = state.kind === 'identity-verified';
+  const form = state.kind === 'signed-out' || (verified && mode === 'mfa');
+
+  return (
+    <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.scroll}
+      >
+        <View style={[styles.panel, { backgroundColor: colors.surface }]}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setLanguage(language === 'ar' ? 'en' : 'ar')}
+          >
+            <Text style={[styles.language, { color: colors.action }]}>
+              {text.language}
+            </Text>
+          </Pressable>
+          <Text
+            accessibilityRole="header"
+            style={[
+              styles.heading,
+              {
+                color: colors.text,
+                fontFamily: fontFamily(language, 'heading', fontStatus),
+              },
+            ]}
+          >
+            {language === 'ar' ? APP_NAME_AR : APP_NAME}
+          </Text>
+          {state.kind === 'checking' && (
+            <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>
+              {text.checking}
+            </Text>
+          )}
+          {state.kind === 'blocked' && (
+            <>
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>
+                {text.blocked}
+              </Text>
+              {action(text.recheck, () => {
+                if (active.current) void life.current?.foreground();
+              })}
+              {action(text.logout, logout)}
+            </>
+          )}
+          {verified && mode !== 'mfa' && (
+            <>
+              <Text style={[styles.heading, { color: colors.text }]}>
+                {text.verified}
+              </Text>
+              <Text style={[styles.body, { color: colors.secondaryText }]}>
+                {text.noAccess}
+              </Text>
+              {action(text.mfa, () => navigate('mfa'), !actions)}
+              {action(text.logout, logout)}
+            </>
+          )}
+          {form && (
+            <>
+              <Text
+                accessibilityRole="header"
+                style={[styles.title, { color: colors.text, textAlign: align }]}
+              >
+                {text[mode]}
+              </Text>
+              {(mode === 'login' || mode === 'forgot') &&
+                field(text.email, email, setEmail)}
+              {mode === 'login' &&
+                field(text.password, password, setPassword, true)}
+              {(mode === 'activate' || mode === 'reset') && (
+                <>
+                  {field(text.token, token, setToken, true)}
+                  {field(text.newPassword, password, setPassword, true)}
+                </>
+              )}
+              {mode === 'mfa' && field(text.code, code, setCode, true, true)}
+              {action(
+                mode === 'login' ? text.login : text.submit,
+                () => void submit(),
+                busy || (mode !== 'login' && !actions),
+              )}
+              {mode === 'login' ? (
+                <>
+                  {action(text.forgot, () => navigate('forgot'), !actions)}
+                  {action(text.activate, () => navigate('activate'), !actions)}
+                  {action(text.reset, () => navigate('reset'), !actions)}
+                </>
+              ) : (
+                action(text.back, () => navigate('login'), busy)
+              )}
+            </>
+          )}
+          {message && (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[styles.body, { color: colors.text, textAlign: align }]}
+            >
+              {text[message]}
+            </Text>
+          )}
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1 },
+  scroll: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: spacing[4],
+  },
+  panel: {
+    width: '100%',
+    maxWidth: 480,
+    borderRadius: radii[3],
+    padding: spacing[4],
+    gap: spacing[3],
+  },
+  language: {
+    minHeight: control.touchTarget,
+    textAlign: 'center',
+    fontSize: typeScale.secondary,
+  },
+  heading: {
+    fontSize: typeScale.heading1,
+    textAlign: 'center',
+  },
+  title: { fontSize: typeScale.heading2 },
+  body: { fontSize: typeScale.body },
+  field: { gap: spacing[1] },
+  input: {
+    borderWidth: 1,
+    borderRadius: radii[1],
+    minHeight: control.height,
+    padding: spacing[2],
+    fontSize: typeScale.body,
+  },
+  button: {
+    borderRadius: radii[1],
+    minHeight: control.touchTarget,
+    padding: spacing[2],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  buttonText: { fontSize: typeScale.body, textAlign: 'center' },
+});
