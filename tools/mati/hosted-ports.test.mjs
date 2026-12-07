@@ -742,13 +742,19 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
     };
     if (publishableKey.split('.').length === 3)
       headers.Authorization = 'Bearer ' + publishableKey;
-    const session = await fetch(authOrigin + '/auth/v1/token?grant_type=password', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ email: fixture.email, password: fixture.password }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(10000),
-    });
+    const session = await fetch(
+      authOrigin + '/auth/v1/token?grant_type=password',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          email: fixture.email,
+          password: fixture.password,
+        }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      },
+    );
     assert.ok(session.ok);
     const user = await session.json();
     assert.equal(user.user.id, fixture.userId);
@@ -798,7 +804,7 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
     say('MATI_RPC_INTERNAL_SCHEDULER_RACE_DRAIN_PASS');
   } finally {
     await psql(
-      'DROP FUNCTION public.mati_rpc_v1(text,jsonb); REVOKE USAGE ON SCHEMA mati_private FROM service_role; DROP FUNCTION mati_private.rpc_dispatch_v1(text,jsonb); DROP FUNCTION mati_private.rpc_find_owned_fixture(uuid); DROP FUNCTION mati_private.rpc_count_owned_sessions(uuid); NOTIFY pgrst, \'reload schema\';',
+      "DROP FUNCTION public.mati_rpc_v1(text,jsonb); REVOKE USAGE ON SCHEMA mati_private FROM service_role; DROP FUNCTION mati_private.rpc_dispatch_v1(text,jsonb); DROP FUNCTION mati_private.rpc_find_owned_fixture(uuid); DROP FUNCTION mati_private.rpc_count_owned_sessions(uuid); NOTIFY pgrst, 'reload schema';",
     );
   }
   const [gone] = await query(
