@@ -83,6 +83,7 @@ async function readBoundedJson(request) {
     for (;;) {
       const item = await Promise.race([reader.read(), timeout]);
       if (item.done) break;
+      if (item.value.byteLength === 0) continue;
       size += item.value.byteLength;
       if (size > MAX_BODY) throw new Error('Body rejected');
       chunks.push(item.value);
@@ -95,7 +96,9 @@ async function readBoundedJson(request) {
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    const result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const result = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+    );
     if (!result || typeof result !== 'object' || Array.isArray(result))
       throw new Error('Object required');
     complete = true;

@@ -65,7 +65,10 @@ test('host-only secure cookie, bounded lifetime and strict parsing', () => {
 });
 
 test('strict sign-in and session operations with normalized email only', async () => {
-  const body = JSON.stringify({ email: ' USER@EXAMPLE.TEST ', password: ' a b ' });
+  const body = JSON.stringify({
+    email: ' USER@EXAMPLE.TEST ',
+    password: ' a b ',
+  });
   assert.deepEqual(await parse(request('/auth/sign-in', body)), {
     action: 'sign-in',
     id: null,
@@ -112,7 +115,9 @@ test('reject malformed, unexpected, and oversized JSON', async () => {
     parse(request('/auth/restore', '{}', { headers: { 'content-length': '3' } })),
   );
   await assert.rejects(
-    parse(request('/auth/restore', '{}', { headers: { 'content-length': '8193' } })),
+    parse(
+      request('/auth/restore', '{}', { headers: { 'content-length': '8193' } }),
+    ),
   );
   const stream = new ReadableStream({
     start(controller) {
@@ -139,13 +144,19 @@ test('public response projects only verified identity and disables caching', asy
     role: 'admin',
   });
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { kind: 'identity-verified', userId: uid });
+  assert.deepEqual(await response.json(), {
+    kind: 'identity-verified',
+    userId: uid,
+  });
   assert.equal(response.headers.get('cache-control'), 'no-store, private');
   assert.equal(response.headers.get('access-control-allow-origin'), null);
   const blocked = identityResponse({ kind: 'identity-verified', userId: 'bad' });
   assert.equal(blocked.status, 503);
   assert.deepEqual(await blocked.json(), { kind: 'blocked' });
-  const signedOut = identityResponse({ kind: 'signed-out' }, clearSessionCookie());
+  const signedOut = identityResponse(
+    { kind: 'signed-out' },
+    clearSessionCookie(),
+  );
   assert.equal(signedOut.headers.get('set-cookie'), clearSessionCookie());
   assert.deepEqual(await signedOut.json(), { kind: 'signed-out' });
 });
