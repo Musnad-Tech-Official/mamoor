@@ -1,9 +1,25 @@
-/* global Response:readonly */
+/* global Response:readonly, fetch:readonly */
 // Single-Worker architecture: the provider's native scheduled event owns reaping.
 // HTTP cannot dispatch the scheduled handler; no cross-Worker binding is needed.
 import { createRpcBroker } from './hosted-rpc.mjs';
 
 const reject = () => Error('MATI provider rejected');
+
+// Workers rejects Fetch redirect:'error' before dispatch. Manual mode never
+// forwards a credential to a redirected origin; reject every redirect response.
+export function createWorkersFetch(fetcher = fetch) {
+  if (typeof fetcher !== 'function') throw reject();
+  return async (input, init) => {
+    if (init?.redirect !== 'error') throw reject();
+    try {
+      const response = await fetcher(input, { ...init, redirect: 'manual' });
+      if (response.status >= 300 && response.status < 400) throw reject();
+      return response;
+    } catch {
+      throw reject();
+    }
+  };
+}
 
 export function createNativeCronWorker(makeBroker) {
   if (typeof makeBroker !== 'function') throw reject();
@@ -44,6 +60,7 @@ function makeBroker(env) {
     authOrigin: 'https://nachwujhjnueykcvzeiu.supabase.co',
     adminKey: env.MATI_AUTH_ADMIN_KEY,
     publishableKey: env.MATI_PUBLISHABLE_KEY,
+    fetcher: createWorkersFetch(),
   });
 }
 
