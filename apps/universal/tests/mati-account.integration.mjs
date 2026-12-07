@@ -31,7 +31,9 @@ function totp(secret) {
   }
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
-  const digest = createHmac('sha1', Buffer.from(bytes)).update(counter).digest();
+  const digest = createHmac('sha1', Buffer.from(bytes))
+    .update(counter)
+    .digest();
   const offset = digest[digest.length - 1] & 15;
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(
     6,
@@ -91,7 +93,9 @@ async function main() {
         ['password', 'refresh_token'].includes(
           url.searchParams.get('grant_type'),
         )) ||
-      (['/auth/v1/recover', '/auth/v1/verify', '/auth/v1/signup'].includes(path) &&
+      (['/auth/v1/recover', '/auth/v1/verify', '/auth/v1/signup'].includes(
+        path,
+      ) &&
         method === 'POST') ||
       (path === '/auth/v1/logout' &&
         method === 'POST' &&
@@ -173,7 +177,9 @@ async function main() {
             continue;
           check(url.searchParams.get('redirect_to') === redirectTo);
           const tokens = url.searchParams.getAll('token');
-          check(tokens.length === 1 && /^[A-Za-z0-9_-]{20,512}$/.test(tokens[0]));
+          check(
+            tokens.length === 1 && /^[A-Za-z0-9_-]{20,512}$/.test(tokens[0]),
+          );
           seen.add(item.ID);
           return tokens[0];
         }
@@ -215,7 +221,10 @@ async function main() {
     );
     emit('MATI_ACCOUNT_INVITE_REPLAY_PASS');
     const original = make();
-    const signedIn = await original.auth.signInWithPassword({ email, password });
+    const signedIn = await original.auth.signInWithPassword({
+      email,
+      password,
+    });
     check(!signedIn.error && signedIn.data.user?.id === userId);
     active = signedIn.data.session;
     check(!(await original.auth.signOut({ scope: 'global' })).error);
@@ -260,14 +269,8 @@ async function main() {
     const correct = totp(enrollment.secret);
     const incorrect = correct === '000000' ? '111111' : '000000';
     check(
-      (
-        await assurance.verify(
-          active,
-          userId,
-          enrollment.factorId,
-          incorrect,
-        )
-      ).kind === 'blocked',
+      (await assurance.verify(active, userId, enrollment.factorId, incorrect))
+        .kind === 'blocked',
     );
     emit('MATI_MFA_WRONG_CODE_PASS');
     const verified = await assurance.verify(
@@ -295,8 +298,7 @@ async function main() {
       if (active) {
         const client = make();
         const restored = await client.auth.setSession(active);
-        if (!restored.error)
-          await client.auth.signOut({ scope: 'global' });
+        if (!restored.error) await client.auth.signOut({ scope: 'global' });
       }
       const users = await admin.auth.admin.listUsers({ page: 1, perPage: 20 });
       check(!users.error);

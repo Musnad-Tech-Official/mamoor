@@ -57,7 +57,10 @@ test('recovery request uses fixed callback and does not reveal existence', async
       throw new Error('private provider error');
     },
   });
-  assert.deepEqual(await unavailable.actions.requestRecovery('a@b.test'), reply);
+  assert.deepEqual(
+    await unavailable.actions.requestRecovery('a@b.test'),
+    reply,
+  );
   assert.deepEqual(await unavailable.actions.requestRecovery('invalid'), reply);
 });
 

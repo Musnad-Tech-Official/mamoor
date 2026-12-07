@@ -77,7 +77,11 @@ test('enrollment returns only necessary factor setup material', async () => {
 test('challenge and verification bind factor, code and verified AAL2', async () => {
   const f = fixture();
   const result = await f.service.verify(initial, userId, factorId, '123456');
-  assert.deepEqual(result, { kind: 'verified', level: 'aal2', session: upgraded });
+  assert.deepEqual(result, {
+    kind: 'verified',
+    level: 'aal2',
+    session: upgraded,
+  });
   assert.deepEqual(f.calls, [
     ['aal', initial.access_token],
     ['challenge', { factorId }],
@@ -88,7 +92,9 @@ test('challenge and verification bind factor, code and verified AAL2', async () 
 
 test('identity mismatch, malformed factor or unverified AAL2 are blocked', async () => {
   const f = fixture({ mismatch: true });
-  assert.deepEqual(await f.service.inspect(initial, userId), { kind: 'blocked' });
+  assert.deepEqual(await f.service.inspect(initial, userId), {
+    kind: 'blocked',
+  });
   assert.deepEqual(f.calls, []);
   const g = fixture();
   assert.deepEqual(await g.service.verify(initial, userId, factorId, 'bad'), {
@@ -96,7 +102,10 @@ test('identity mismatch, malformed factor or unverified AAL2 are blocked', async
   });
   assert.deepEqual(g.calls, []);
   const h = fixture({ denyUpgrade: true });
-  assert.deepEqual(await h.service.verify(initial, userId, factorId, '123456'), {
-    kind: 'blocked',
-  });
+  assert.deepEqual(
+    await h.service.verify(initial, userId, factorId, '123456'),
+    {
+      kind: 'blocked',
+    },
+  );
 });

@@ -83,7 +83,11 @@ export function createAssuranceService(makeClient) {
       }
     },
     async verify(session, userId, factorId, code) {
-      if (!UUID.test(factorId) || typeof code !== 'string' || !/^\d{6}$/.test(code))
+      if (
+        !UUID.test(factorId) ||
+        typeof code !== 'string' ||
+        !/^\d{6}$/.test(code)
+      )
         return denied();
       try {
         const state = await current(session, userId);

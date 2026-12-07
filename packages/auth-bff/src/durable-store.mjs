@@ -20,7 +20,9 @@ const statements = Object.freeze({
 });
 
 function hex(bytes) {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
+    '',
+  );
 }
 
 function unhex(value) {
@@ -146,8 +148,7 @@ export async function createDurableSessionStore({ query, encryptionKey }) {
         const claim = newSessionId();
         const rows = await run(statements.claim, [hashed, claim]);
         if (!rows.length) {
-          if ((await run(statements.exists, [hashed])).length)
-            throw rejected();
+          if ((await run(statements.exists, [hashed])).length) throw rejected();
           const result = await work(null);
           if (result?.next !== null) throw rejected();
           return result.reply;

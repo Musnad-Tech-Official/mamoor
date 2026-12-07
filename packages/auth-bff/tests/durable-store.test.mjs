@@ -62,7 +62,10 @@ test('opaque identifiers and encrypted records survive adapter restart', async (
     return { next: value, reply: 'verified' };
   });
   assert.equal(restored, 'verified');
-  assert.equal(await restart.transact(id, () => ({ next: null, reply: 'out' })), 'out');
+  assert.equal(
+    await restart.transact(id, () => ({ next: null, reply: 'out' })),
+    'out',
+  );
   assert.equal(f.rows.size, 0);
 });
 
