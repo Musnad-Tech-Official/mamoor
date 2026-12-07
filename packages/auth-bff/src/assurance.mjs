@@ -40,7 +40,10 @@ export function createAssuranceService(makeClient) {
     const factors = verified.data.user.factors ?? [];
     if (!Array.isArray(factors) || factors.length > 10) return null;
     const factorIds = factors
-      .filter((factor) => factor.factor_type === 'totp' && factor.status === 'verified')
+      .filter(
+        (factor) =>
+          factor.factor_type === 'totp' && factor.status === 'verified',
+      )
       .map((factor) => factor.id);
     if (factorIds.some((id) => typeof id !== 'string' || !UUID.test(id)))
       return null;

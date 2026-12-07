@@ -16,7 +16,11 @@ import type {
   IdentityState,
 } from '../../lib/auth/controller';
 import { createIdentityLifecycle } from '../../lib/auth/lifecycle';
-import type { AuthScreenActions, MfaStatus, MfaEnrollment } from '../../lib/auth/actions';
+import type {
+  AuthScreenActions,
+  MfaStatus,
+  MfaEnrollment,
+} from '../../lib/auth/actions';
 import { useFontStatus } from '../../providers/FontProvider';
 import { useTheme } from '../../providers/ThemeProvider';
 
@@ -65,7 +69,8 @@ const copy = {
     factors: 'Check authentication factors',
     enroll: 'Set up authenticator',
     factor: 'Authenticator',
-    setup: 'Enter the setup key in your authenticator app, then enter the generated code.',
+    setup:
+      'Enter the setup key in your authenticator app, then enter the generated code.',
     email: 'Email address',
     password: 'Password',
     newPassword: 'New password',
@@ -174,7 +179,14 @@ export function AuthScreen({
 
   async function loadMfa(enroll = false) {
     const lifecycle = life.current;
-    if (!actions || !lifecycle || !active.current || working.current || state.kind !== 'identity-verified') return;
+    if (
+      !actions ||
+      !lifecycle ||
+      !active.current ||
+      working.current ||
+      state.kind !== 'identity-verified'
+    )
+      return;
     const ticket = ++epoch.current;
     working.current = true;
     setBusy(true);
@@ -203,7 +215,8 @@ export function AuthScreen({
         }
       }
     } catch {
-      if (active.current && mounted.current && epoch.current === ticket) setMessage('generic');
+      if (active.current && mounted.current && epoch.current === ticket)
+        setMessage('generic');
     } finally {
       working.current = false;
       if (mounted.current) setBusy(false);
@@ -252,11 +265,17 @@ export function AuthScreen({
         returnToLogin = ok;
       } else {
         const ok = await lifecycle.runTask('identity-verified', async () => {
-          if (!(await actions.verifyMfa(entered.factorId, entered.code))) return false;
+          if (!(await actions.verifyMfa(entered.factorId, entered.code)))
+            return false;
           return identity.restore();
         });
         result = ok ? 'mfaSuccess' : 'generic';
-        if (ok && active.current && mounted.current && epoch.current === ticket) {
+        if (
+          ok &&
+          active.current &&
+          mounted.current &&
+          epoch.current === ticket
+        ) {
           setEnrollment(null);
           setMfaStatus(null);
           setFactorId('');
@@ -428,26 +447,67 @@ export function AuthScreen({
               )}
               {mode === 'mfa' && (
                 <>
-                  {!mfaStatus && !enrollment && action(text.factors, () => void loadMfa(), busy || !actions)}
-                  {mfaStatus && !enrollment && mfaStatus.factorIds.map((id, index) => (
-                    <View key={id}>
-                      {action(text.factor + ' ' + (index + 1) + (factorId === id ? ' ✓' : ''), () => setFactorId(id), busy)}
-                    </View>
-                  ))}
-                  {mfaStatus && !enrollment && mfaStatus.factorIds.length === 0 && mfaStatus.nextLevel === 'aal1' && action(text.enroll, () => void loadMfa(true), busy || !actions)}
+                  {!mfaStatus &&
+                    !enrollment &&
+                    action(
+                      text.factors,
+                      () => void loadMfa(),
+                      busy || !actions,
+                    )}
+                  {mfaStatus &&
+                    !enrollment &&
+                    mfaStatus.factorIds.map((id, index) => (
+                      <View key={id}>
+                        {action(
+                          text.factor +
+                            ' ' +
+                            (index + 1) +
+                            (factorId === id ? ' ✓' : ''),
+                          () => setFactorId(id),
+                          busy,
+                        )}
+                      </View>
+                    ))}
+                  {mfaStatus &&
+                    !enrollment &&
+                    mfaStatus.factorIds.length === 0 &&
+                    mfaStatus.nextLevel === 'aal1' &&
+                    action(
+                      text.enroll,
+                      () => void loadMfa(true),
+                      busy || !actions,
+                    )}
                   {enrollment && (
                     <>
-                      <Text style={[styles.body, { color: colors.text, textAlign: align }]}>{text.setup}</Text>
-                      <Text selectable style={[styles.body, { color: colors.text, textAlign: 'center' }]}>{enrollment.secret}</Text>
+                      <Text
+                        style={[
+                          styles.body,
+                          { color: colors.text, textAlign: align },
+                        ]}
+                      >
+                        {text.setup}
+                      </Text>
+                      <Text
+                        selectable
+                        style={[
+                          styles.body,
+                          { color: colors.text, textAlign: 'center' },
+                        ]}
+                      >
+                        {enrollment.secret}
+                      </Text>
                     </>
                   )}
-                  {factorId !== '' && field(text.code, code, setCode, true, true)}
+                  {factorId !== '' &&
+                    field(text.code, code, setCode, true, true)}
                 </>
               )}
               {action(
                 mode === 'login' ? text.login : text.submit,
                 () => void submit(),
-                busy || (mode !== 'login' && !actions) || (mode === 'mfa' && !factorId),
+                busy ||
+                  (mode !== 'login' && !actions) ||
+                  (mode === 'mfa' && !factorId),
               )}
               {mode === 'login' ? (
                 <>

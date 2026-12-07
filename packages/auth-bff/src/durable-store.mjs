@@ -71,7 +71,14 @@ function recordValue(record) {
     absoluteUntil: record.absoluteUntil,
     idleUntil: record.idleUntil,
     blocked: record.blocked,
-    ...(pending ? { mfaPending: { factorId: pending.factorId, expiresAt: pending.expiresAt } } : {}),
+    ...(pending
+      ? {
+          mfaPending: {
+            factorId: pending.factorId,
+            expiresAt: pending.expiresAt,
+          },
+        }
+      : {}),
   };
 }
 

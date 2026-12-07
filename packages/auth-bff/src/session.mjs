@@ -137,31 +137,45 @@ export function createSessionService({
   }
 
   async function mfa(record, input) {
-    if (!assurance || !record) return { next: record ?? null, reply: blocked() };
+    if (!assurance || !record)
+      return { next: record ?? null, reply: blocked() };
     const refreshed = await restore(record);
     if (!refreshed.next || refreshed.next.blocked) return refreshed;
     let next = refreshed.next;
-    const denied = () => ({ next: { ...next, blocked: true }, reply: blocked() });
+    const denied = () => ({
+      next: { ...next, blocked: true },
+      reply: blocked(),
+    });
     let inspected;
     try {
       inspected = await assurance.inspect(next.session, next.userId);
-      if (inspected?.session != null) next = { ...next, session: inspected.session };
+      if (inspected?.session != null)
+        next = { ...next, session: inspected.session };
       if (
         inspected?.kind !== 'verified' ||
         !['aal1', 'aal2'].includes(inspected.level) ||
         !['aal1', 'aal2'].includes(inspected.nextLevel) ||
         !Array.isArray(inspected.factorIds) ||
         inspected.factorIds.length > 10 ||
-        inspected.factorIds.some((id) => typeof id !== 'string' || !UUID.test(id))
+        inspected.factorIds.some(
+          (id) => typeof id !== 'string' || !UUID.test(id),
+        )
       )
         return denied();
       if (input.action === 'mfa-status')
-        return { next, reply: actionResponse({ ...inspected, kind: 'mfa-status' }) };
+        return {
+          next,
+          reply: actionResponse({ ...inspected, kind: 'mfa-status' }),
+        };
       if (input.action === 'mfa-enroll') {
-        if (next.mfaPending || (inspected.level !== 'aal2' && inspected.nextLevel === 'aal2'))
+        if (
+          next.mfaPending ||
+          (inspected.level !== 'aal2' && inspected.nextLevel === 'aal2')
+        )
           return { next, reply: blocked() };
         const result = await assurance.enroll(next.session, next.userId);
-        if (result?.session != null) next = { ...next, session: result.session };
+        if (result?.session != null)
+          next = { ...next, session: result.session };
         if (
           result?.kind !== 'enrollment' ||
           typeof result.factorId !== 'string' ||
@@ -176,7 +190,10 @@ export function createSessionService({
           ...next,
           mfaPending: { factorId: result.factorId, expiresAt: time() + 600000 },
         };
-        return { next, reply: actionResponse({ ...result, kind: 'mfa-enrollment' }) };
+        return {
+          next,
+          reply: actionResponse({ ...result, kind: 'mfa-enrollment' }),
+        };
       }
       const pending =
         next.mfaPending?.factorId === input.factorId &&
@@ -215,14 +232,22 @@ export function createSessionService({
       const input = await parse(request);
       if (input.action === 'sign-in') return await signIn(input);
       if (input.action === 'recovery-request')
-        return accountActions ? actionResponse(await accountActions.requestRecovery(input.email)) : blocked();
-      if (input.action === 'activation-consume' || input.action === 'recovery-consume')
         return accountActions
-          ? actionResponse(await accountActions.consume({
-              purpose: input.action === 'activation-consume' ? 'invite' : 'recovery',
-              tokenHash: input.tokenHash,
-              password: input.password,
-            }))
+          ? actionResponse(await accountActions.requestRecovery(input.email))
+          : blocked();
+      if (
+        input.action === 'activation-consume' ||
+        input.action === 'recovery-consume'
+      )
+        return accountActions
+          ? actionResponse(
+              await accountActions.consume({
+                purpose:
+                  input.action === 'activation-consume' ? 'invite' : 'recovery',
+                tokenHash: input.tokenHash,
+                password: input.password,
+              }),
+            )
           : blocked();
       if (input.id === null) return signedOut();
       return await store.transact(input.id, (record) => {

@@ -7,7 +7,10 @@ const origin = 'https://example.test';
 const userId = '11111111-1111-4111-8111-111111111111';
 const factorId = '22222222-2222-4222-8222-222222222222';
 const otherId = '33333333-3333-4333-8333-333333333333';
-const credentials = { access_token: 'private-access', refresh_token: 'private-refresh' };
+const credentials = {
+  access_token: 'private-access',
+  refresh_token: 'private-refresh',
+};
 const tokenHash = 'x'.repeat(64);
 const password = 'test-password';
 
@@ -54,7 +57,13 @@ function fixture() {
   const assurance = {
     async inspect(session, uid) {
       assert.equal(uid, userId);
-      return { kind: 'verified', level, nextLevel, factorIds: factors, session };
+      return {
+        kind: 'verified',
+        level,
+        nextLevel,
+        factorIds: factors,
+        session,
+      };
     },
     async enroll(session, uid) {
       assert.equal(uid, userId);
@@ -94,7 +103,10 @@ function fixture() {
       }),
     );
   async function login() {
-    const response = await send('sign-in', { email: 'user@example.test', password });
+    const response = await send('sign-in', {
+      email: 'user@example.test',
+      password,
+    });
     assert.equal(response.status, 200);
     return response.headers.get('set-cookie').split(';')[0];
   }
@@ -113,7 +125,9 @@ function fixture() {
 
 test('fixed account routes never return provider sessions or accept existing cookies', async () => {
   const f = fixture();
-  const request = await f.send('recovery/request', { email: 'user@example.test' });
+  const request = await f.send('recovery/request', {
+    email: 'user@example.test',
+  });
   assert.deepEqual(await request.json(), { kind: 'request-accepted' });
   for (const [path, purpose] of [
     ['activation/consume', 'invite'],
@@ -121,13 +135,28 @@ test('fixed account routes never return provider sessions or accept existing coo
   ]) {
     const reply = await f.send(path, { tokenHash, password });
     assert.deepEqual(await reply.json(), { kind: 'password-updated' });
-    assert.deepEqual(f.calls.at(-1), ['consume', { purpose, tokenHash, password }]);
+    assert.deepEqual(f.calls.at(-1), [
+      'consume',
+      { purpose, tokenHash, password },
+    ]);
     assert.equal(reply.headers.get('set-cookie'), null);
   }
   const cookie = await f.login();
   const before = f.calls.length;
-  assert.equal((await f.send('recovery/request', { email: 'x' }, cookie)).status, 503);
-  assert.equal((await f.send('activation/consume', { tokenHash, password, purpose: 'recovery' })).status, 503);
+  assert.equal(
+    (await f.send('recovery/request', { email: 'x' }, cookie)).status,
+    503,
+  );
+  assert.equal(
+    (
+      await f.send('activation/consume', {
+        tokenHash,
+        password,
+        purpose: 'recovery',
+      })
+    ).status,
+    503,
+  );
   assert.equal(f.calls.length, before);
 });
 
@@ -136,24 +165,45 @@ test('MFA enrollment is bound to a verified session and one pending factor', asy
   assert.equal((await f.send('mfa/status')).status, 503);
   const cookie = await f.login();
   assert.deepEqual(await (await f.send('mfa/status', {}, cookie)).json(), {
-    kind: 'mfa-status', level: 'aal1', nextLevel: 'aal1', factorIds: [],
+    kind: 'mfa-status',
+    level: 'aal1',
+    nextLevel: 'aal1',
+    factorIds: [],
   });
   const enrollment = await f.send('mfa/enroll', {}, cookie);
   assert.deepEqual(await enrollment.json(), {
-    kind: 'mfa-enrollment', factorId, secret: 'A'.repeat(32),
+    kind: 'mfa-enrollment',
+    factorId,
+    secret: 'A'.repeat(32),
   });
   assert.equal(enrollment.headers.get('cache-control'), 'no-store, private');
   assert.equal((await f.send('mfa/enroll', {}, cookie)).status, 503);
-  assert.equal((await f.send('mfa/verify', { factorId: otherId, code: '123456' }, cookie)).status, 503);
+  assert.equal(
+    (await f.send('mfa/verify', { factorId: otherId, code: '123456' }, cookie))
+      .status,
+    503,
+  );
   assert.deepEqual(
-    await (await f.send('mfa/verify', { factorId, code: '000000' }, cookie)).json(),
+    await (
+      await f.send('mfa/verify', { factorId, code: '000000' }, cookie)
+    ).json(),
     { kind: 'mfa-rejected' },
   );
-  const verified = await f.send('mfa/verify', { factorId, code: '123456' }, cookie);
-  assert.deepEqual(await verified.json(), { kind: 'mfa-verified', level: 'aal2' });
+  const verified = await f.send(
+    'mfa/verify',
+    { factorId, code: '123456' },
+    cookie,
+  );
+  assert.deepEqual(await verified.json(), {
+    kind: 'mfa-verified',
+    level: 'aal2',
+  });
   assert.equal(Object.hasOwn([...f.records.values()][0], 'mfaPending'), false);
   const restored = await f.send('restore', {}, cookie);
-  assert.deepEqual(await restored.json(), { kind: 'identity-verified', userId });
+  assert.deepEqual(await restored.json(), {
+    kind: 'identity-verified',
+    userId,
+  });
 });
 
 test('expired enrollment and AAL1 with existing factor deny new enrollment', async () => {
@@ -161,11 +211,20 @@ test('expired enrollment and AAL1 with existing factor deny new enrollment', asy
   const cookie = await f.login();
   assert.equal((await f.send('mfa/enroll', {}, cookie)).status, 200);
   f.advance(600000);
-  assert.equal((await f.send('mfa/verify', { factorId, code: '123456' }, cookie)).status, 503);
-  assert.equal(f.calls.some((call) => call[0] === 'verify'), false);
+  assert.equal(
+    (await f.send('mfa/verify', { factorId, code: '123456' }, cookie)).status,
+    503,
+  );
+  assert.equal(
+    f.calls.some((call) => call[0] === 'verify'),
+    false,
+  );
   const g = fixture();
   g.existing();
   const second = await g.login();
   assert.equal((await g.send('mfa/enroll', {}, second)).status, 503);
-  assert.equal(g.calls.some((call) => call[0] === 'enroll'), false);
+  assert.equal(
+    g.calls.some((call) => call[0] === 'enroll'),
+    false,
+  );
 });

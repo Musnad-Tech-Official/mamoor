@@ -7,7 +7,10 @@ import { createClient } from '@supabase/supabase-js';
 import { createAccountActions } from '../../../packages/auth-bff/src/account-actions.mjs';
 import { createSessionService } from '../../../packages/auth-bff/src/session.mjs';
 import { createSupabaseProvider } from '../../../packages/auth-bff/src/supabase.mjs';
-import { createWebAuthActions, createWebIdentityTransport } from '../src/lib/auth/web-transport.ts';
+import {
+  createWebAuthActions,
+  createWebIdentityTransport,
+} from '../src/lib/auth/web-transport.ts';
 import { createAssuranceService } from '../../../packages/auth-bff/src/assurance.mjs';
 
 const emit = (stage) => process.stdout.write(stage + '\n');
@@ -192,7 +195,6 @@ async function main() {
     throw new Error('MATI mail capture unavailable');
   }
 
-
   const records = new Map();
   const provider = createSupabaseProvider(make);
   const store = {
@@ -208,17 +210,40 @@ async function main() {
       return result.reply;
     },
   };
-  const handle = createSessionService({ origin, store, provider, accountActions: actions, assurance });
+  const handle = createSessionService({
+    origin,
+    store,
+    provider,
+    accountActions: actions,
+    assurance,
+  });
   // Simulated cookie jar, not an actual browser or TLS transport.
   let jar = '';
   const browser = async (target, options) => {
     check(new URL(target).origin === origin);
-    check(options.method === 'POST' && options.credentials === 'same-origin' && options.redirect === 'error' && !Object.hasOwn(options.headers, 'authorization'));
-    const response = await handle(new Request(target, { method: 'POST', headers: { ...options.headers, origin, ...(jar ? { cookie: jar } : {}) }, body: options.body }));
+    check(
+      options.method === 'POST' &&
+        options.credentials === 'same-origin' &&
+        options.redirect === 'error' &&
+        !Object.hasOwn(options.headers, 'authorization'),
+    );
+    const response = await handle(
+      new Request(target, {
+        method: 'POST',
+        headers: {
+          ...options.headers,
+          origin,
+          ...(jar ? { cookie: jar } : {}),
+        },
+        body: options.body,
+      }),
+    );
     const cookie = response.headers.get('set-cookie');
     if (cookie) {
       check(cookie.startsWith('__Host-mamoor-session='));
-      jar = /(?:^|;\s*)Max-Age=0(?:;|$)/i.test(cookie) ? '' : cookie.split(';')[0];
+      jar = /(?:^|;\s*)Max-Age=0(?:;|$)/i.test(cookie)
+        ? ''
+        : cookie.split(';')[0];
     }
     Object.defineProperty(response, 'url', { value: target });
     return response;
@@ -230,20 +255,27 @@ async function main() {
   let clean = false;
   try {
     check(counts() === '0,0');
-    const invited = await admin.auth.admin.inviteUserByEmail(email, {redirectTo: origin + '/auth/activate'});
+    const invited = await admin.auth.admin.inviteUserByEmail(email, {
+      redirectTo: origin + '/auth/activate',
+    });
     check(!invited.error && invited.data.user?.email === email);
     userId = invited.data.user.id;
     const invitation = await tokenFor('invite', origin + '/auth/activate');
-    check(await web.activate(invitation, password) && counts() === '1,0');
-    check(!await web.activate(invitation, changed));
+    check((await web.activate(invitation, password)) && counts() === '1,0');
+    check(!(await web.activate(invitation, changed)));
     emit('MATI_WEB_ACTIVATION_PASS');
     const signed = await identity.signIn(email, password);
-    check(signed.kind === 'verified' && signed.userId === userId && jar && records.size === 1);
-    check(await identity.signOut() && !jar && counts() === '1,0');
+    check(
+      signed.kind === 'verified' &&
+        signed.userId === userId &&
+        jar &&
+        records.size === 1,
+    );
+    check((await identity.signOut()) && !jar && counts() === '1,0');
     check(await web.requestRecovery(email));
     const recovery = await tokenFor('recovery', origin + '/auth/recovery');
-    check(await web.resetPassword(recovery, changed) && counts() === '1,0');
-    check(!await web.resetPassword(recovery, password));
+    check((await web.resetPassword(recovery, changed)) && counts() === '1,0');
+    check(!(await web.resetPassword(recovery, password)));
     check((await identity.signIn(email, password)).kind === 'signed-out');
     emit('MATI_WEB_RECOVERY_PASS');
     const login = await identity.signIn(email, changed);
@@ -253,13 +285,26 @@ async function main() {
     const factor = await web.enrollMfa();
     check(factor);
     const code = totp(factor.secret);
-    check(!await web.verifyMfa(factor.factorId, code === '000000' ? '111111' : '000000'));
+    check(
+      !(await web.verifyMfa(
+        factor.factorId,
+        code === '000000' ? '111111' : '000000',
+      )),
+    );
     emit('MATI_WEB_MFA_WRONG_CODE_PASS');
     check(await web.verifyMfa(factor.factorId, totp(factor.secret)));
     const elevated = await web.inspectMfa();
-    check(elevated?.level === 'aal2' && elevated.factorIds.includes(factor.factorId));
+    check(
+      elevated?.level === 'aal2' &&
+        elevated.factorIds.includes(factor.factorId),
+    );
     emit('MATI_WEB_MFA_AAL2_PASS');
-    check(await identity.signOut() && !jar && records.size === 0 && counts() === '1,0');
+    check(
+      (await identity.signOut()) &&
+        !jar &&
+        records.size === 0 &&
+        counts() === '1,0',
+    );
     check((await identity.restore()).kind === 'signed-out');
     emit('MATI_WEB_LOGOUT_PASS');
     success = true;
@@ -268,9 +313,9 @@ async function main() {
   } finally {
     try {
       if (jar) await identity.signOut();
-      const users = await admin.auth.admin.listUsers({page:1,perPage:20});
+      const users = await admin.auth.admin.listUsers({ page: 1, perPage: 20 });
       check(!users.error);
-      const owned = users.data.users.find(user => user.email === email);
+      const owned = users.data.users.find((user) => user.email === email);
       if (owned) {
         check(!userId || owned.id === userId);
         const drained = counts() === '1,0';
