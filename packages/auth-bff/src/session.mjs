@@ -27,7 +27,12 @@ function verified(value) {
 // transact serializes all work for one ID and atomically commits next before
 // returning reply. The store must deny use when commit integrity is uncertain.
 // Provider sessions remain opaque, server-side values.
-export function createSessionService({ origin, store, provider, now = Date.now }) {
+export function createSessionService({
+  origin,
+  store,
+  provider,
+  now = Date.now,
+}) {
   const parse = createHttpBoundary(origin);
 
   function time() {
@@ -46,8 +51,7 @@ export function createSessionService({ origin, store, provider, now = Date.now }
   }
 
   async function retire(record) {
-    if (await revoke(record.session))
-      return { next: null, reply: signedOut() };
+    if (await revoke(record.session)) return { next: null, reply: signedOut() };
     return {
       next: { ...record, blocked: true },
       reply: blocked(),
@@ -136,9 +140,7 @@ export function createSessionService({ origin, store, provider, now = Date.now }
       if (input.id === null) return signedOut();
       return await store.transact(input.id, (record) => {
         if (input.action === 'restore') return restore(record);
-        return record
-          ? retire(record)
-          : { next: null, reply: signedOut() };
+        return record ? retire(record) : { next: null, reply: signedOut() };
       });
     } catch {
       return blocked();

@@ -93,7 +93,7 @@ test('reject cross-origin, missing CSRF header and unsafe route/method', async (
     { 'x-mamoor-auth': '' },
     { 'sec-fetch-site': 'same-site' },
     { 'content-type': 'text/plain' },
-    { authorization: 'Bearer unwanted' },
+    { authorization: '***' },
     { 'content-encoding': 'gzip' },
   ])
     await assert.rejects(parse(request('/auth/restore', '{}', { headers })));
@@ -112,7 +112,9 @@ test('reject malformed, unexpected, and oversized JSON', async () => {
   for (const body of ['null', '[]', '{', '{"extra":true}', ' '.repeat(8193)])
     await assert.rejects(parse(request('/auth/restore', body)));
   await assert.rejects(
-    parse(request('/auth/restore', '{}', { headers: { 'content-length': '3' } })),
+    parse(
+      request('/auth/restore', '{}', { headers: { 'content-length': '3' } }),
+    ),
   );
   await assert.rejects(
     parse(
@@ -150,7 +152,10 @@ test('public response projects only verified identity and disables caching', asy
   });
   assert.equal(response.headers.get('cache-control'), 'no-store, private');
   assert.equal(response.headers.get('access-control-allow-origin'), null);
-  const blocked = identityResponse({ kind: 'identity-verified', userId: 'bad' });
+  const blocked = identityResponse({
+    kind: 'identity-verified',
+    userId: 'bad',
+  });
   assert.equal(blocked.status, 503);
   assert.deepEqual(await blocked.json(), { kind: 'blocked' });
   const signedOut = identityResponse(
