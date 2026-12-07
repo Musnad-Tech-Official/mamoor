@@ -1,0 +1,126 @@
+/* global Response:readonly */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createWebIdentityTransport } from '../src/lib/auth/web-transport.ts';
+import { createIdentityLifecycle } from '../src/lib/auth/lifecycle.ts';
+import { createIdentityController } from '../src/lib/auth/controller.ts';
+
+const origin = 'https://example.test';
+const userId = '11111111-1111-4111-8111-111111111111';
+const signedOut = { kind: 'signed-out' };
+const verified = { kind: 'identity-verified', userId };
+const providerIdentity = { kind: 'verified', userId };
+const base = {
+  restore: async () => signedOut,
+  signIn: async () => providerIdentity,
+  signOut: async () => true,
+};
+function response(url, value, overrides = {}) {
+  const reply = new Response(JSON.stringify(value), {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store, private',
+      ...overrides,
+    },
+  });
+  Object.defineProperty(reply, 'url', { value: url });
+  return reply;
+}
+
+test('web transport uses same-origin cookies and strict token-free results', async () => {
+  const seen = [];
+  const port = createWebIdentityTransport(origin, async (url, options) => {
+    seen.push({ url, options });
+    return response(url, url.endsWith('sign-out') ? signedOut : verified);
+  });
+  assert.deepEqual(await port.signIn('a@b.test', 'secret'), providerIdentity);
+  assert.deepEqual(await port.restore(), providerIdentity);
+  assert.equal(await port.signOut(), true);
+  for (const { url, options } of seen) {
+    assert.match(url, /^https:\/\/example\.test\/auth\//);
+    assert.equal(options.method, 'POST');
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.headers['x-mamoor-auth'], '1');
+    assert.equal(Object.hasOwn(options.headers, 'authorization'), false);
+  }
+  assert.throws(() => createWebIdentityTransport('http://example.test', () => {}));
+});
+
+test('browser port rejects tokens, bad identity, missing no-store and wrong origin', async () => {
+  for (const value of [
+    { ...verified, access_token: 'never-accept' },
+    { kind: 'identity-verified', userId: 'bad' },
+    { kind: 'signed-out', data: 'x'.repeat(1100) },
+  ]) {
+    const port = createWebIdentityTransport(origin, async (url) => response(url, value));
+    assert.deepEqual(await port.restore(), { kind: 'unavailable' });
+  }
+  const cache = createWebIdentityTransport(origin, async (url) =>
+    response(url, verified, { 'cache-control': 'public' }),
+  );
+  assert.deepEqual(await cache.restore(), { kind: 'unavailable' });
+  const redirected = createWebIdentityTransport(origin, async () =>
+    response('https://other.test/auth/restore', verified),
+  );
+  assert.deepEqual(await redirected.restore(), { kind: 'unavailable' });
+  const out = createWebIdentityTransport(origin, async (url) => response(url, verified));
+  assert.equal(await out.signOut(), false);
+});
+
+test('foreground revalidation and background denial suppress stale identity', async () => {
+  let resolve;
+  let restores = 0;
+  const controller = createIdentityController({
+    ...base,
+    restore: () => {
+      restores++;
+      return restores === 1
+        ? new Promise((r) => (resolve = r))
+        : Promise.resolve(signedOut);
+    },
+  });
+  const states = [];
+  const ui = createIdentityLifecycle(controller, (state) => states.push(state));
+  const first = ui.foreground();
+  await Promise.resolve();
+  ui.background();
+  assert.equal(ui.state().kind, 'blocked');
+  const second = ui.foreground();
+  resolve(providerIdentity);
+  assert.equal(await first, false);
+  await second;
+  assert.equal(ui.state().kind, 'signed-out');
+  assert.equal(states.some((state) => state.kind === 'identity-verified'), false);
+});
+
+test('queued logout is never skipped and disposed screens publish no stale results', async () => {
+  let release;
+  let logout = 0;
+  const controller = createIdentityController({
+    ...base,
+    signIn: () => new Promise((resolve) => (release = resolve)),
+    signOut: async () => {
+      logout++;
+      return true;
+    },
+  });
+  const states = [];
+  const ui = createIdentityLifecycle(controller, (state) => states.push(state));
+  await ui.foreground();
+  const login = ui.signIn('a@b.test', 'password');
+  await Promise.resolve();
+  const out = ui.signOut();
+  assert.equal(ui.state().kind, 'blocked');
+  ui.background();
+  const before = states.length;
+  ui.dispose();
+  release(providerIdentity);
+  await login;
+  await out;
+  assert.equal(logout, 1);
+  assert.equal(states.length, before);
+  assert.equal(ui.state().kind, 'blocked');
+});
