@@ -20,6 +20,9 @@ import {
   createCloudflareScheduler,
 } from './hosted-cloudflare.mjs';
 import { createRpcBroker, createRpcScheduler } from './hosted-rpc.mjs';
+import nativeCronWorker, {
+  createNativeCronWorker,
+} from './hosted-rpc-native-cron.mjs';
 
 const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const db = new URL(status.DB_URL),
@@ -802,6 +805,51 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
       'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
     );
     say('MATI_RPC_INTERNAL_SCHEDULER_RACE_DRAIN_PASS');
+    const native = createNativeCronWorker(() => runtime);
+    const nativeFetch = (path, token) =>
+      native.fetch(
+        new Request(brokerOrigin + path, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token },
+        }),
+        {},
+      );
+    assert.deepEqual(Object.keys(native), ['fetch', 'scheduled']);
+    assert.equal((await nativeFetch('/reap', 'a'.repeat(64))).status, 400);
+    assert.equal((await nativeFetch('/scheduled', 'a')).status, 400);
+    await assert.rejects(native.scheduled({ cron: '0 * * * *' }, {}));
+    await assert.rejects(nativeCronWorker.scheduled(ctl, {}));
+    assert.equal(
+      (
+        await nativeCronWorker.fetch(
+          new Request(brokerOrigin + '/issue', { method: 'POST' }),
+          {},
+        )
+      ).status,
+      503,
+    );
+    const third = await nativeFetch('/issue', mint({ run_id: '392' }));
+    assert.equal(third.status, 201);
+    await signIn(await third.json());
+    await psql(
+      "UPDATE mati_private.lease SET expires_at=now()-interval '1 second' WHERE run_id='392';",
+    );
+    await native.scheduled(ctl, {});
+    assert.deepEqual(await counts(), ['1', '1']);
+    await psql(
+      'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
+    );
+    await Promise.all([
+      native.scheduled(ctl, {}),
+      createNativeCronWorker(() => runtime).scheduled(ctl, {}),
+    ]);
+    await native.scheduled(ctl, {});
+    assert.deepEqual(await counts(), ['0', '0']);
+    assert.equal(await open(), '0');
+    await psql(
+      'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+    );
+    say('MATI_NATIVE_CRON_REAL_AUTH_RACE_DRAIN_PASS');
   } finally {
     await psql(
       "DROP FUNCTION public.mati_rpc_v1(text,jsonb); REVOKE USAGE ON SCHEMA mati_private FROM service_role; DROP FUNCTION mati_private.rpc_dispatch_v1(text,jsonb); DROP FUNCTION mati_private.rpc_find_owned_fixture(uuid); DROP FUNCTION mati_private.rpc_count_owned_sessions(uuid); NOTIFY pgrst, 'reload schema';",
