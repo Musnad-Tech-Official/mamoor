@@ -127,6 +127,17 @@ jobs:
               "enable_signup": False,
           })
           assert after == before
+          start = re.search(r"(?m)^\[auth\.mfa\.totp\]\s*$", updated)
+          assert start
+          following = re.search(r"(?m)^\[", updated[start.end():])
+          end = start.end() + following.start() if following else len(updated)
+          block = updated[start.end():end]
+          for key in ("enroll_enabled", "verify_enabled"):
+              block, count = re.subn(r"(?m)^" + key + r"\s*=.*$", key + " = true", block)
+              assert count == 1
+          updated = updated[:start.end()] + block + updated[end:]
+          before["auth"]["mfa"]["totp"].update({"enroll_enabled": True, "verify_enabled": True})
+          assert tomllib.loads(updated) == before
           path.write_text(updated)
           PY
           echo MATI_LOCAL_AUTH_CONFIG_PASS

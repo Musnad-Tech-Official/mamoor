@@ -9,7 +9,7 @@ const user = { id: userId, is_anonymous: false };
 const initial = { access_token: 'initial', refresh_token: 'refresh' };
 const upgraded = { access_token: 'upgraded', refresh_token: 'rotated' };
 
-function fixture({ mismatch = false, denyUpgrade = false } = {}) {
+function fixture({ mismatch = false, denyUpgrade = false, hasFactor = false } = {}) {
   const calls = [];
   const service = createAssuranceService(() => ({
     auth: {
@@ -30,6 +30,7 @@ function fixture({ mismatch = false, denyUpgrade = false } = {}) {
             data: {
               currentLevel:
                 jwt === upgraded.access_token && !denyUpgrade ? 'aal2' : 'aal1',
+              nextLevel: hasFactor || jwt === upgraded.access_token ? 'aal2' : 'aal1',
             },
           };
         },
@@ -108,4 +109,10 @@ test('identity mismatch, malformed factor or unverified AAL2 are blocked', async
       kind: 'blocked',
     },
   );
+});
+
+test('existing verified factor requires AAL2 before new enrollment', async () => {
+  const f = fixture({ hasFactor: true });
+  assert.deepEqual(await f.service.enroll(initial, userId), { kind: 'blocked' });
+  assert.deepEqual(f.calls, [['aal', initial.access_token]]);
 });

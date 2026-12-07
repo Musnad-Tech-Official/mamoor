@@ -5,6 +5,7 @@ const denied = () => ({ kind: 'blocked' });
 export function createAssuranceService(makeClient) {
   async function current(session, userId) {
     if (
+      typeof userId !== 'string' ||
       !UUID.test(userId) ||
       typeof session?.access_token !== 'string' ||
       !session.access_token ||
@@ -30,7 +31,11 @@ export function createAssuranceService(makeClient) {
     const aal = await auth.mfa.getAuthenticatorAssuranceLevel(
       active.access_token,
     );
-    if (aal.error || !['aal1', 'aal2'].includes(aal.data?.currentLevel))
+    if (
+      aal.error ||
+      !['aal1', 'aal2'].includes(aal.data?.currentLevel) ||
+      !['aal1', 'aal2'].includes(aal.data?.nextLevel)
+    )
       return null;
     return {
       auth,
@@ -39,6 +44,7 @@ export function createAssuranceService(makeClient) {
         refresh_token: active.refresh_token,
       },
       level: aal.data.currentLevel,
+      nextLevel: aal.data.nextLevel,
     };
   }
 
@@ -60,7 +66,8 @@ export function createAssuranceService(makeClient) {
     async enroll(session, userId) {
       try {
         const state = await current(session, userId);
-        if (!state) return denied();
+        if (!state || (state.level !== 'aal2' && state.nextLevel === 'aal2'))
+          return denied();
         const result = await state.auth.mfa.enroll({ factorType: 'totp' });
         const data = result.data;
         if (
@@ -84,6 +91,7 @@ export function createAssuranceService(makeClient) {
     },
     async verify(session, userId, factorId, code) {
       if (
+        typeof factorId !== 'string' ||
         !UUID.test(factorId) ||
         typeof code !== 'string' ||
         !/^\d{6}$/.test(code)
