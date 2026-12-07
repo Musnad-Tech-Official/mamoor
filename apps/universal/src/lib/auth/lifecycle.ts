@@ -27,7 +27,7 @@ export function createIdentityLifecycle(
     const work = tail.then(async () => {
       if (!always && (disposed || !active || ticket !== generation))
         return false;
-      let ok = false;
+      let ok: boolean;
       try {
         ok = await operation();
       } catch {
@@ -60,6 +60,14 @@ export function createIdentityLifecycle(
       if (disposed || !active || visible.kind !== 'signed-out')
         return Promise.resolve(false);
       return enqueue(() => controller.signIn(email, password));
+    },
+    runTask(
+      expected: 'signed-out' | 'identity-verified',
+      operation: () => Promise<boolean>,
+    ) {
+      if (disposed || !active || visible.kind !== expected)
+        return Promise.resolve(false);
+      return enqueue(operation);
     },
     signOut() {
       if (disposed) return Promise.resolve(false);

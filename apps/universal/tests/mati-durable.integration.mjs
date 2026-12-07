@@ -189,10 +189,21 @@ async function main() {
     installed = true;
     emit('MATI_DURABLE_SCHEMA_PASS');
     const grants = await queryOwner(
-      "select bool_and(not has_schema_privilege(r,'mamoor_auth_private','USAGE') and not has_table_privilege(r,'mamoor_auth_private.sessions','SELECT,INSERT,UPDATE,DELETE')) as denied from unnest(array['anon','authenticated','service_role']) as r",
+      "select r::text as role, has_schema_privilege(r,'mamoor_auth_private','USAGE') as schema_access, has_table_privilege(r,'mamoor_auth_private.sessions','SELECT,INSERT,UPDATE,DELETE') as table_access from unnest(array['anon','authenticated','service_role']::name[]) as roles(r)",
     );
-    check(grants[0].denied === true);
+    check(grants.length === 3);
+    for (const grant of grants) {
+      check(['anon', 'authenticated', 'service_role'].includes(grant.role));
+      emit(
+        'MATI_DURABLE_GRANT_' +
+          grant.role.toUpperCase() +
+          (grant.schema_access || grant.table_access ? '_UNEXPECTED' : '_DENIED'),
+      );
+      check(grant.schema_access === false && grant.table_access === false);
+    }
+    emit('MATI_DURABLE_GRANTS_PASS');
     const first = await makeStore();
+    emit('MATI_DURABLE_FIRST_ROLE_PASS');
     const second = await makeStore();
     emit('MATI_DURABLE_PRIVATE_ROLE_PASS');
     const created = await admin.auth.admin.createUser({
@@ -294,8 +305,10 @@ async function main() {
     );
     check((await rows()).length === 0);
     success = true;
-  } catch {
+  } catch (error) {
     emit('MATI_DURABLE_FAILED');
+    if (typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code))
+      emit('MATI_DURABLE_SQLSTATE_' + error.code);
   } finally {
     try {
       const users = await admin.auth.admin.listUsers({ page: 1, perPage: 20 });

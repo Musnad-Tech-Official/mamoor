@@ -111,21 +111,32 @@ export function AuthScreen({
   const epoch = useRef(0);
   const working = useRef(false);
   const active = useRef(false);
+  const mounted = useRef(false);
   const text = copy[language];
   const align = language === 'ar' ? 'right' : 'left';
 
   const invalidate = useCallback(() => {
     ++epoch.current;
-    working.current = false;
-    setBusy(false);
+    setBusy(working.current);
     setPassword('');
     setToken('');
     setCode('');
     setMessage(null);
   }, []);
 
+  const retire = useCallback(() => {
+    mounted.current = false;
+    active.current = false;
+    ++epoch.current;
+  }, []);
+
   useEffect(() => {
-    const lifecycle = createIdentityLifecycle(identity, setState);
+    mounted.current = true;
+    const lifecycle = createIdentityLifecycle(identity, (next) => {
+      setState(next);
+      if (next.kind === 'signed-out')
+        setMode((previous) => (previous === 'mfa' ? 'login' : previous));
+    });
     life.current = lifecycle;
     const changed = (next: string) => {
       if (next === 'active') {
@@ -142,13 +153,11 @@ export function AuthScreen({
     const listener = AppState.addEventListener('change', changed);
     return () => {
       listener.remove();
-      active.current = false;
-      ++epoch.current;
-      working.current = false;
+      retire();
       lifecycle.dispose();
       life.current = null;
     };
-  }, [identity, invalidate]);
+  }, [identity, invalidate, retire]);
 
   function navigate(next: Mode) {
     invalidate();
@@ -180,29 +189,34 @@ export function AuthScreen({
         result = 'unavailable';
       } else if (currentMode === 'forgot') {
         try {
-          await actions.requestRecovery(entered.email);
+          await lifecycle.runTask('signed-out', () =>
+            actions.requestRecovery(entered.email),
+          );
         } catch {
           // Keep the same public response for existing or unknown accounts.
         }
         result = 'recovery';
       } else if (currentMode === 'activate' || currentMode === 'reset') {
-        const ok =
+        const ok = await lifecycle.runTask('signed-out', () =>
           currentMode === 'activate'
-            ? await actions.activate(entered.token, entered.password)
-            : await actions.resetPassword(entered.token, entered.password);
+            ? actions.activate(entered.token, entered.password)
+            : actions.resetPassword(entered.token, entered.password),
+        );
         result = ok ? 'updated' : 'generic';
         returnToLogin = ok;
       } else {
-        const ok = await actions.verifyMfa(entered.code);
-        if (ok) await lifecycle.foreground();
+        const ok = await lifecycle.runTask('identity-verified', async () => {
+          if (!(await actions.verifyMfa(entered.code))) return false;
+          return identity.restore();
+        });
         result = ok ? 'mfaSuccess' : 'generic';
       }
     } catch {
       result = currentMode === 'forgot' ? 'recovery' : 'generic';
     } finally {
-      if (active.current && epoch.current === ticket) {
-        working.current = false;
-        setBusy(false);
+      working.current = false;
+      if (mounted.current) setBusy(false);
+      if (active.current && mounted.current && epoch.current === ticket) {
         setMessage(result);
         if (returnToLogin) setMode('login');
       }

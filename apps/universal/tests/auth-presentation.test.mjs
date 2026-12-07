@@ -124,3 +124,32 @@ test('queued logout is never skipped and disposed screens publish no stale resul
   assert.equal(states.length, before);
   assert.equal(ui.state().kind, 'blocked');
 });
+
+test('external session work is serialized with logout and cannot republish stale identity', async () => {
+  let release;
+  const events = [];
+  const controller = createIdentityController({
+    ...base,
+    restore: async () => providerIdentity,
+    signOut: async () => {
+      events.push('logout');
+      return true;
+    },
+  });
+  const ui = createIdentityLifecycle(controller, () => {});
+  await ui.foreground();
+  const action = ui.runTask('identity-verified', async () => {
+    events.push('action-start');
+    await new Promise((resolve) => (release = resolve));
+    events.push('action-end');
+    return true;
+  });
+  await Promise.resolve();
+  const logout = ui.signOut();
+  assert.equal(ui.state().kind, 'blocked');
+  release();
+  assert.equal(await action, false);
+  assert.equal(await logout, true);
+  assert.deepEqual(events, ['action-start', 'action-end', 'logout']);
+  assert.equal(ui.state().kind, 'signed-out');
+});
