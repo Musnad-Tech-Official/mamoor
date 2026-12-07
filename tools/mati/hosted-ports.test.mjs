@@ -1,4 +1,4 @@
-/* global process:readonly, URL:readonly, setTimeout:readonly, clearTimeout:readonly, setInterval:readonly, clearInterval:readonly, Request:readonly, Response:readonly, Buffer:readonly, fetch:readonly, AbortSignal:readonly */
+/* global process:readonly, URL:readonly, setTimeout:readonly, clearTimeout:readonly, setInterval:readonly, clearInterval:readonly, Request:readonly, Response:readonly, Buffer:readonly, fetch:readonly, AbortSignal:readonly, ReadableStream:readonly */
 // Integration test ONLY: real disposable Supabase; no hosted connection.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -847,6 +847,82 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
         {},
       );
     assert.deepEqual(Object.keys(native), ['fetch', 'scheduled']);
+    const streamPost = (token, body, extra = {}) =>
+      new Request(brokerOrigin + '/issue', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, ...extra },
+        body,
+        duplex: 'half',
+      });
+    const emptyStream = () =>
+      new ReadableStream({
+        start(controller) {
+          controller.close();
+        },
+      });
+    assert.equal(
+      (
+        await native.fetch(
+          streamPost('invalid', emptyStream(), { 'content-length': '0' }),
+          {},
+        )
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await native.fetch(streamPost('invalid', emptyStream()), {})).status,
+      401,
+    );
+    const nonempty = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1));
+        controller.close();
+      },
+    });
+    assert.equal(
+      (
+        await native.fetch(
+          streamPost(mint(), nonempty, { 'content-length': '0' }),
+          {},
+        )
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await native.fetch(
+          streamPost(mint(), emptyStream(), { 'content-length': '1' }),
+          {},
+        )
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await native.fetch(
+          streamPost(mint(), emptyStream(), { 'transfer-encoding': 'chunked' }),
+          {},
+        )
+      ).status,
+      400,
+    );
+    const used = streamPost(mint(), emptyStream());
+    await used.text();
+    assert.equal((await native.fetch(used, {})).status, 400);
+    let cancelled = false;
+    const stalled = new ReadableStream({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    assert.equal(
+      (await native.fetch(streamPost(mint(), stalled), {})).status,
+      400,
+    );
+    assert.equal(cancelled, true);
+    assert.deepEqual(await counts(), ['0', '0']);
+    assert.equal(await open(), '0');
+    say('MATI_NATIVE_EMPTY_POST_ENVELOPE_PASS');
     assert.equal((await nativeFetch('/reap', 'a'.repeat(64))).status, 400);
     assert.equal((await nativeFetch('/scheduled', 'a')).status, 400);
     await assert.rejects(native.scheduled({ cron: '0 * * * *' }, {}));
@@ -860,7 +936,12 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
       ).status,
       503,
     );
-    const third = await nativeFetch('/issue', mint({ run_id: '392' }));
+    const third = await native.fetch(
+      streamPost(mint({ run_id: '392' }), emptyStream(), {
+        'content-length': '0',
+      }),
+      {},
+    );
     assert.equal(third.status, 201);
     await signIn(await third.json());
     await psql(
