@@ -204,6 +204,15 @@ async function main() {
       check(grant.schema_access === false && grant.table_access === false);
     }
     emit('MATI_DURABLE_GRANTS_PASS');
+    const identity = await queryOwner(
+      "select current_user as name, current_setting('server_version_num')::int as version",
+    );
+    check(identity[0].name === 'postgres');
+    check(identity[0].version >= 160000);
+    // The local CREATEROLE owner can administer the new role but does not
+    // automatically have SET permission on PostgreSQL 16+.
+    await queryOwner('grant mamoor_bff_runtime to postgres with set true');
+    emit('MATI_DURABLE_LOCAL_SET_GRANT_PASS');
     const first = await makeStore();
     emit('MATI_DURABLE_FIRST_ROLE_PASS');
     const second = await makeStore();
@@ -335,6 +344,7 @@ async function main() {
       if (installed) {
         await queryOwner('drop table mamoor_auth_private.sessions restrict');
         await queryOwner('drop schema mamoor_auth_private restrict');
+        await queryOwner('revoke mamoor_bff_runtime from postgres');
         await queryOwner('drop role mamoor_bff_runtime');
       }
       const after = await queryOwner(
