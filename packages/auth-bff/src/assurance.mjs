@@ -1,0 +1,113 @@
+// Server-only MFA port. Never use client-supplied AAL or role claims.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const denied = () => ({ kind: 'blocked' });
+
+export function createAssuranceService(makeClient) {
+  async function current(session, userId) {
+    if (
+      !UUID.test(userId) ||
+      typeof session?.access_token !== 'string' ||
+      !session.access_token ||
+      typeof session.refresh_token !== 'string' ||
+      !session.refresh_token
+    )
+      return null;
+    const auth = makeClient().auth;
+    const restored = await auth.setSession({
+      access_token: session.access_token,
+      refresh_token: session.refresh_token,
+    });
+    if (restored.error || !restored.data?.session) return null;
+    const active = restored.data.session;
+    const verified = await auth.getUser(active.access_token);
+    if (
+      verified.error ||
+      verified.data?.user?.is_anonymous !== false ||
+      verified.data.user.id !== userId ||
+      active.user?.id !== userId
+    )
+      return null;
+    const aal = await auth.mfa.getAuthenticatorAssuranceLevel(
+      active.access_token,
+    );
+    if (aal.error || !['aal1', 'aal2'].includes(aal.data?.currentLevel))
+      return null;
+    return {
+      auth,
+      session: {
+        access_token: active.access_token,
+        refresh_token: active.refresh_token,
+      },
+      level: aal.data.currentLevel,
+    };
+  }
+
+  return Object.freeze({
+    async inspect(session, userId) {
+      try {
+        const state = await current(session, userId);
+        return state
+          ? {
+              kind: 'verified',
+              level: state.level,
+              session: state.session,
+            }
+          : denied();
+      } catch {
+        return denied();
+      }
+    },
+    async enroll(session, userId) {
+      try {
+        const state = await current(session, userId);
+        if (!state) return denied();
+        const result = await state.auth.mfa.enroll({ factorType: 'totp' });
+        const data = result.data;
+        if (
+          result.error ||
+          !UUID.test(data?.id) ||
+          data.type !== 'totp' ||
+          typeof data.totp?.secret !== 'string' ||
+          !/^[A-Z2-7]{16,128}$/.test(data.totp.secret)
+        )
+          return denied();
+        // Secret is transient enrollment material, not normal identity state.
+        return {
+          kind: 'enrollment',
+          factorId: data.id,
+          secret: data.totp.secret,
+          session: state.session,
+        };
+      } catch {
+        return denied();
+      }
+    },
+    async verify(session, userId, factorId, code) {
+      if (!UUID.test(factorId) || typeof code !== 'string' || !/^\d{6}$/.test(code))
+        return denied();
+      try {
+        const state = await current(session, userId);
+        if (!state) return denied();
+        const challenge = await state.auth.mfa.challenge({ factorId });
+        if (challenge.error || !UUID.test(challenge.data?.id)) return denied();
+        const verification = await state.auth.mfa.verify({
+          factorId,
+          challengeId: challenge.data.id,
+          code,
+        });
+        if (
+          verification.error ||
+          typeof verification.data?.access_token !== 'string' ||
+          typeof verification.data.refresh_token !== 'string'
+        )
+          return denied();
+        const upgraded = await current(verification.data, userId);
+        return upgraded?.level === 'aal2'
+          ? { kind: 'verified', level: 'aal2', session: upgraded.session }
+          : denied();
+      } catch {
+        return denied();
+      }
+    },
+  });
+}
