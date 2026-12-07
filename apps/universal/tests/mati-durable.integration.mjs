@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createClient } from '@supabase/supabase-js';
@@ -100,7 +100,11 @@ async function main() {
   const require = createRequire(
     new URL('../../../tools/mati/driver/package.json', import.meta.url),
   );
-  const postgres = require('postgres');
+  const { default: postgres } = await import(
+    pathToFileURL(require.resolve('postgres')).href
+  );
+  check(typeof postgres === 'function');
+  emit('MATI_DURABLE_DRIVER_PASS');
   const opts = {
     max: 1,
     prepare: false,
@@ -159,6 +163,7 @@ async function main() {
     );
   try {
     check(counts() === '0,0');
+    emit('MATI_DURABLE_BASELINE_PASS');
     const baseline = await queryOwner(
       "select (select count(*)::int from pg_namespace where nspname='mamoor_auth_private') as schemas,(select count(*)::int from pg_roles where rolname='mamoor_bff_runtime') as roles",
     );
@@ -182,6 +187,7 @@ async function main() {
       { stdio: ['ignore', 'ignore', 'ignore'], timeout: 15000 },
     );
     installed = true;
+    emit('MATI_DURABLE_SCHEMA_PASS');
     const grants = await queryOwner(
       "select bool_and(not has_schema_privilege(r,'mamoor_auth_private','USAGE') and not has_table_privilege(r,'mamoor_auth_private.sessions','SELECT,INSERT,UPDATE,DELETE')) as denied from unnest(array['anon','authenticated','service_role']) as r",
     );
@@ -333,5 +339,6 @@ async function main() {
 try {
   await main();
 } catch {
+  emit('MATI_DURABLE_START_OR_TEST_FAILED');
   process.exitCode = 1;
 }
