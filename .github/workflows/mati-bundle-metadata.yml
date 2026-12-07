@@ -1,4 +1,4 @@
-name: MATI - deterministic RPC worker bundle qualification
+name: MATI - deterministic native cron bundle qualification
 # Secretless builds only. No deployment, privileged OIDC, or runtime credential.
 on:
   push:
@@ -33,22 +33,18 @@ jobs:
           (cd "$dir/build"; npm ci --ignore-scripts --no-fund; npm audit --audit-level=moderate)
           exe="$dir/build/node_modules/@esbuild/linux-x64/bin/esbuild"
           test "$("$exe" --version)" = 0.28.2
-          cp tools/mati/hosted-{broker,ports,rpc,rpc-broker-entry,rpc-scheduler-entry}.mjs "$dir/src/"
+          cp tools/mati/hosted-{broker,ports,rpc,rpc-broker-entry,rpc-native-cron}.mjs "$dir/src/"
           cd "$dir/src"
           for dst in one two; do
-            "$exe" broker=hosted-rpc-broker-entry.mjs scheduler=hosted-rpc-scheduler-entry.mjs --bundle --platform=neutral --format=esm --target=es2022 --external:cloudflare:workers --out-extension:.js=.mjs --outdir="$dir/$dst" --metafile="$dir/$dst/meta.json" --legal-comments=inline --minify
+            "$exe" broker=hosted-rpc-broker-entry.mjs --bundle --platform=neutral --format=esm --target=es2022 --out-extension:.js=.mjs --outdir="$dir/$dst" --metafile="$dir/$dst/meta.json" --legal-comments=inline --minify
           done
-          for n in broker scheduler; do
-            cmp "$dir/one/$n.mjs" "$dir/two/$n.mjs"
-            node --check "$dir/one/$n.mjs"
-            test "$(wc -c < "$dir/one/$n.mjs")" -lt 100000
-            sha256sum "$dir/one/$n.mjs" | sed "s|$dir/one/||"
-          done
-          node -e 'const m=require(process.argv[1]);for(const [name,o] of Object.entries(m.outputs)){if(name.endsWith("/broker.mjs")){if(o.exports.sort().join(",")!=="MatiReaper,default"||o.imports.length!==1||o.imports[0].path!=="cloudflare:workers")process.exit(1)}else if(name.endsWith("/scheduler.mjs")){if(o.exports.join(",")!=="default"||o.imports.length!==0)process.exit(1)}else process.exit(1)}' "$dir/one/meta.json"
-          node --input-type=module -e 'const m=await import(process.argv[1]);if(Object.keys(m.default).join(",")!=="scheduled")process.exit(1)' "$dir/one/scheduler.mjs"
-          echo MATI_RPC_WORKER_BUNDLE_REPRODUCIBLE_PASS
-          for n in broker scheduler; do
-            echo "MATI_BUNDLE_${n}_BEGIN"
-            base64 -w 120 "$dir/one/$n.mjs"
-            echo "MATI_BUNDLE_${n}_END"
-          done
+          cmp "$dir/one/broker.mjs" "$dir/two/broker.mjs"
+          node --check "$dir/one/broker.mjs"
+          test "$(wc -c < "$dir/one/broker.mjs")" -lt 100000
+          sha256sum "$dir/one/broker.mjs" | sed "s|$dir/one/||"
+          node -e 'const m=require(process.argv[1]);const o=Object.values(m.outputs);if(o.length!==1||o[0].exports.join(",")!=="default"||o[0].imports.length!==0)process.exit(1)' "$dir/one/meta.json"
+          node --input-type=module -e 'const m=await import(process.argv[1]);if(Object.keys(m.default).sort().join(",")!=="fetch,scheduled")process.exit(1)' "$dir/one/broker.mjs"
+          echo MATI_NATIVE_CRON_BUNDLE_REPRODUCIBLE_PASS
+          echo MATI_BUNDLE_broker_BEGIN
+          base64 -w 120 "$dir/one/broker.mjs"
+          echo MATI_BUNDLE_broker_END
