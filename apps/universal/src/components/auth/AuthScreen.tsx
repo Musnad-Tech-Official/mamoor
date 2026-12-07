@@ -79,7 +79,8 @@ const copy = {
     noAccess: 'Verified identity does not grant access to mosque data.',
     logout: 'Sign out',
     recheck: 'Recheck session',
-    generic: 'Could not complete the operation. Check your details and try again.',
+    generic:
+      'Could not complete the operation. Check your details and try again.',
     recovery: 'If the account is eligible, recovery instructions will be sent.',
     updated: 'Password updated. Sign in again.',
     mfaSuccess: 'Verified. Access still requires authorized permissions.',
@@ -87,7 +88,8 @@ const copy = {
   },
 } as const;
 
-type Message = 'generic' | 'recovery' | 'updated' | 'mfaSuccess' | 'unavailable';
+type Message =
+  'generic' | 'recovery' | 'updated' | 'mfaSuccess' | 'unavailable';
 
 export function AuthScreen({
   identity,
@@ -324,13 +326,19 @@ export function AuthScreen({
             {language === 'ar' ? APP_NAME_AR : APP_NAME}
           </Text>
           {state.kind === 'checking' && (
-            <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={{ color: colors.text }}
+            >
               {text.checking}
             </Text>
           )}
           {state.kind === 'blocked' && (
             <>
-              <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>
+              <Text
+                accessibilityLiveRegion="polite"
+                style={{ color: colors.text }}
+              >
                 {text.blocked}
               </Text>
               {action(text.recheck, () => {

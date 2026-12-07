@@ -46,7 +46,9 @@ test('web transport uses same-origin cookies and strict token-free results', asy
     assert.equal(options.headers['x-mamoor-auth'], '1');
     assert.equal(Object.hasOwn(options.headers, 'authorization'), false);
   }
-  assert.throws(() => createWebIdentityTransport('http://example.test', () => {}));
+  assert.throws(() =>
+    createWebIdentityTransport('http://example.test', () => {}),
+  );
 });
 
 test('browser port rejects tokens, bad identity, missing no-store and wrong origin', async () => {
@@ -55,7 +57,9 @@ test('browser port rejects tokens, bad identity, missing no-store and wrong orig
     { kind: 'identity-verified', userId: 'bad' },
     { kind: 'signed-out', data: 'x'.repeat(1100) },
   ]) {
-    const port = createWebIdentityTransport(origin, async (url) => response(url, value));
+    const port = createWebIdentityTransport(origin, async (url) =>
+      response(url, value),
+    );
     assert.deepEqual(await port.restore(), { kind: 'unavailable' });
   }
   const cache = createWebIdentityTransport(origin, async (url) =>
@@ -66,7 +70,9 @@ test('browser port rejects tokens, bad identity, missing no-store and wrong orig
     response('https://other.test/auth/restore', verified),
   );
   assert.deepEqual(await redirected.restore(), { kind: 'unavailable' });
-  const out = createWebIdentityTransport(origin, async (url) => response(url, verified));
+  const out = createWebIdentityTransport(origin, async (url) =>
+    response(url, verified),
+  );
   assert.equal(await out.signOut(), false);
 });
 
@@ -93,7 +99,10 @@ test('foreground revalidation and background denial suppress stale identity', as
   assert.equal(await first, false);
   await second;
   assert.equal(ui.state().kind, 'signed-out');
-  assert.equal(states.some((state) => state.kind === 'identity-verified'), false);
+  assert.equal(
+    states.some((state) => state.kind === 'identity-verified'),
+    false,
+  );
 });
 
 test('queued logout is never skipped and disposed screens publish no stale results', async () => {

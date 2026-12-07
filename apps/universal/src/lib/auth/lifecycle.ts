@@ -40,7 +40,10 @@ export function createIdentityLifecycle(
       }
       return false;
     });
-    tail = work.then(() => undefined, () => undefined);
+    tail = work.then(
+      () => undefined,
+      () => undefined,
+    );
     return work;
   }
 

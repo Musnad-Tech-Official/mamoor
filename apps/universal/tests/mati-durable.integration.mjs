@@ -197,7 +197,9 @@ async function main() {
       emit(
         'MATI_DURABLE_GRANT_' +
           grant.role.toUpperCase() +
-          (grant.schema_access || grant.table_access ? '_UNEXPECTED' : '_DENIED'),
+          (grant.schema_access || grant.table_access
+            ? '_UNEXPECTED'
+            : '_DENIED'),
       );
       check(grant.schema_access === false && grant.table_access === false);
     }
@@ -318,7 +320,10 @@ async function main() {
         check(!userId || owned.id === userId);
         if (counts() !== '1,0') {
           const client = make();
-          const signedIn = await client.auth.signInWithPassword({ email, password });
+          const signedIn = await client.auth.signInWithPassword({
+            email,
+            password,
+          });
           check(!signedIn.error);
           check(!(await client.auth.signOut({ scope: 'global' })).error);
         }
@@ -341,7 +346,8 @@ async function main() {
     } catch {
       emit('MATI_DURABLE_CLEANUP_UNCONFIRMED');
     } finally {
-      for (const client of clients) await client.end({ timeout: 5 }).catch(() => {});
+      for (const client of clients)
+        await client.end({ timeout: 5 }).catch(() => {});
       await owner.end({ timeout: 5 }).catch(() => {});
     }
   }
