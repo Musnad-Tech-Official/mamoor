@@ -1,0 +1,191 @@
+/* global URL:readonly, Response:readonly, TextDecoder:readonly, crypto:readonly, setTimeout:readonly, clearTimeout:readonly */
+// Server-only HTTP boundary. No hosting, provider, or storage implementation.
+const COOKIE = '__Host-mamoor-session';
+const SID = /^[0-9a-f]{64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_BODY = 8192;
+const BODY_TIMEOUT = 5000;
+const MAX_AGE = 28800;
+
+export function checkedOrigin(value) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || value !== url.origin)
+    throw new Error('Exact HTTPS origin required');
+  return url.origin;
+}
+
+export function newSessionId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+    n.toString(16).padStart(2, '0'),
+  ).join('');
+}
+
+export function sessionCookie(id, maxAge) {
+  if (
+    !SID.test(id) ||
+    !Number.isSafeInteger(maxAge) ||
+    maxAge < 1 ||
+    maxAge > MAX_AGE
+  )
+    throw new Error('Invalid session cookie');
+  return (
+    COOKIE +
+    '=' +
+    id +
+    '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=' +
+    maxAge
+  );
+}
+
+export function clearSessionCookie() {
+  return COOKIE + '=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0';
+}
+
+// Duplicate or malformed session cookies must not be treated as signed out.
+export function readSessionCookie(header) {
+  if (!header) return null;
+  if (header.length > 8192) throw new Error('Cookie header rejected');
+  let id = null;
+  for (const part of header.split(';')) {
+    const value = part.trim();
+    const separator = value.indexOf('=');
+    if (separator < 0) {
+      if (value === COOKIE) throw new Error('Malformed session cookie');
+      continue;
+    }
+    if (value.slice(0, separator).trim() !== COOKIE) continue;
+    const candidate = value.slice(separator + 1);
+    if (id !== null || !SID.test(candidate))
+      throw new Error('Invalid session cookie');
+    id = candidate;
+  }
+  return id;
+}
+
+async function readBoundedJson(request) {
+  const length = request.headers.get('content-length');
+  if (
+    length !== null &&
+    (!/^(0|[1-9][0-9]{0,4})$/.test(length) || Number(length) > MAX_BODY)
+  )
+    throw new Error('Body rejected');
+  if (!request.body || request.bodyUsed) throw new Error('Body required');
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  let timer;
+  let complete = false;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Body timeout')), BODY_TIMEOUT);
+  });
+  try {
+    for (;;) {
+      const item = await Promise.race([reader.read(), timeout]);
+      if (item.done) break;
+      size += item.value.byteLength;
+      if (size > MAX_BODY) throw new Error('Body rejected');
+      chunks.push(item.value);
+    }
+    if (length !== null && size !== Number(length))
+      throw new Error('Body length mismatch');
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (!result || typeof result !== 'object' || Array.isArray(result))
+      throw new Error('Object required');
+    complete = true;
+    return result;
+  } finally {
+    clearTimeout(timer);
+    if (!complete) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export function createHttpBoundary(expectedOrigin) {
+  const origin = checkedOrigin(expectedOrigin);
+  return async function parse(request) {
+    const url = new URL(request.url);
+    if (
+      url.origin !== origin ||
+      url.search ||
+      url.hash ||
+      request.method !== 'POST' ||
+      request.headers.get('origin') !== origin ||
+      request.headers.get('x-mamoor-auth') !== '1' ||
+      !/^application\/json(?:;\s*charset=utf-8)?$/i.test(
+        request.headers.get('content-type') || '',
+      ) ||
+      (request.headers.has('sec-fetch-site') &&
+        request.headers.get('sec-fetch-site') !== 'same-origin') ||
+      request.headers.has('authorization') ||
+      request.headers.has('content-encoding')
+    )
+      throw new Error('Request rejected');
+    const action = {
+      '/auth/sign-in': 'sign-in',
+      '/auth/restore': 'restore',
+      '/auth/sign-out': 'sign-out',
+    }[url.pathname];
+    if (!action) throw new Error('Route rejected');
+    const id = readSessionCookie(request.headers.get('cookie'));
+    const body = await readBoundedJson(request);
+    const keys = Object.keys(body);
+    if (action !== 'sign-in') {
+      if (keys.length !== 0) throw new Error('Unexpected fields');
+      return { action, id };
+    }
+    if (
+      id !== null ||
+      keys.length !== 2 ||
+      !Object.hasOwn(body, 'email') ||
+      !Object.hasOwn(body, 'password') ||
+      typeof body.email !== 'string' ||
+      typeof body.password !== 'string'
+    )
+      throw new Error('Invalid sign-in');
+    const email = body.email.trim().toLowerCase();
+    if (
+      email.length > 254 ||
+      !EMAIL.test(email) ||
+      !body.password ||
+      body.password.length > 1024
+    )
+      throw new Error('Invalid sign-in');
+    return { action, id, email, password: body.password };
+  };
+}
+
+// Explicitly project public identity state; never serialize provider responses.
+export function identityResponse(state, cookie = null) {
+  let body;
+  let status;
+  if (
+    state?.kind === 'identity-verified' &&
+    typeof state.userId === 'string' &&
+    UUID.test(state.userId)
+  ) {
+    body = { kind: 'identity-verified', userId: state.userId };
+    status = 200;
+  } else if (state?.kind === 'signed-out') {
+    body = { kind: 'signed-out' };
+    status = 200;
+  } else {
+    body = { kind: 'blocked' };
+    status = 503;
+  }
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, private',
+    Pragma: 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  };
+  if (cookie !== null) headers['Set-Cookie'] = cookie;
+  return new Response(JSON.stringify(body), { status, headers });
+}
