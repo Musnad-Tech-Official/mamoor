@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [normal, orphan]
+        mode: [route, normal, orphan]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -143,6 +143,51 @@ jobs:
           B006_AUTH_PUBLISHABLE_KEY: 'sb_publishable_J6BLpQXbjt2DzaK7oHbHiQ_AxCxkxnM'
         run: |
           set -euo pipefail
+          if [ "$MATI_MODE" = route ]; then
+            node --input-type=module <<'MATI_ROUTE'
+          const say = (s) => process.stdout.write(s + '\n');
+          const check = (ok) => { if (!ok) throw Error('route check failed'); };
+          const origin = 'https://mamoor-mati-broker-dev.musnadtech-hq.workers.dev';
+          try {
+            const endpoint = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            check(endpoint.protocol === 'https:' &&
+              endpoint.hostname.endsWith('.actions.githubusercontent.com') &&
+              endpoint.username === '' && endpoint.password === '' &&
+              endpoint.port === '');
+            endpoint.searchParams.set('audience', 'urn:mamoor:mati:hosted:qualification');
+            const response = await fetch(endpoint, {
+              headers: { Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+              redirect: 'error', signal: AbortSignal.timeout(10000),
+            });
+            check(response.ok);
+            const token = (await response.json()).value;
+            check(typeof token === 'string' && token.length < 16000);
+            say('MATI_ROUTE_TOKEN_PASS');
+            const probe = async (path, method, authorization, expected) => {
+              const r = await fetch(origin + path, {
+                method, headers: authorization ? { Authorization: authorization } : {},
+                redirect: 'error', signal: AbortSignal.timeout(30000),
+              });
+              say('MATI_ROUTE_HTTP_' + r.status);
+              check(r.status === expected);
+              check(r.headers.get('cache-control') === 'no-store');
+              await r.body?.cancel();
+            };
+            await probe('/issue', 'GET', null, 405);
+            await probe('/reap', 'POST', null, 400);
+            await probe('/issue', 'POST', 'Bearer invalid', 401);
+            // Operator must keep issue_enabled=false. A verified signed call
+            // can only consume its replay marker; no lease may be reserved.
+            // Use cleanup, not issue: no lease can be created even if misconfigured.
+            await probe('/cleanup', 'POST', 'Bearer ' + token, 409);
+            say('MATI_ROUTE_SIGNED_NO_ISSUE_PASS');
+          } catch {
+            say('MATI_ROUTE_FAILED_STOP');
+            process.exitCode = 1;
+          }
+          MATI_ROUTE
+            exit $?
+          fi
           trap 'rm -f apps/universal/tests/.mati-hosted-probe.mjs' EXIT
           cat > apps/universal/tests/.mati-hosted-probe.mjs <<'MATI_JS'
           import { randomBytes } from 'node:crypto';
