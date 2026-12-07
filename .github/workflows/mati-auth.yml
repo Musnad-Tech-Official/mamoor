@@ -10,6 +10,7 @@ on:
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
+      - 'packages/auth-bff/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
   pull_request:
@@ -20,6 +21,7 @@ on:
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
+      - 'packages/auth-bff/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
@@ -256,3 +258,4 @@ jobs:
           echo MATI_EXPECTED_FAILURE_CLEANUP_VERIFIED
           timeout 150 node --experimental-strip-types apps/universal/tests/.mati-auth-probe.mjs "$RUNNER_TEMP/mati-status.json"
           echo MATI_REPEAT_AFTER_FAILURE_PASS
+          timeout 150 node apps/universal/tests/mati-bff.integration.mjs "$RUNNER_TEMP/mati-status.json"
