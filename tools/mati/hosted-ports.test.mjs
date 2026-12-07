@@ -22,6 +22,7 @@ import {
 import { createRpcBroker, createRpcScheduler } from './hosted-rpc.mjs';
 import nativeCronWorker, {
   createNativeCronWorker,
+  createWorkersFetch,
 } from './hosted-rpc-native-cron.mjs';
 
 const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
@@ -805,7 +806,38 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
       'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
     );
     say('MATI_RPC_INTERNAL_SCHEDULER_RACE_DRAIN_PASS');
-    const native = createNativeCronWorker(() => runtime);
+    let outbound = 0;
+    const redirect = createWorkersFetch(async (input, init) => {
+      outbound++;
+      assert.equal(input, 'https://example.invalid');
+      assert.equal(init.redirect, 'manual');
+      return new Response(null, {
+        status: 307,
+        headers: { Location: 'https://other.invalid' },
+      });
+    });
+    await assert.rejects(
+      redirect('https://example.invalid', { redirect: 'error' }),
+      /^Error: MATI provider rejected$/,
+    );
+    await assert.rejects(
+      redirect('https://example.invalid', { redirect: 'follow' }),
+      /^Error: MATI provider rejected$/,
+    );
+    assert.equal(outbound, 1);
+    const nativeRuntime = createRpcBroker({
+      policy,
+      brokerOrigin,
+      authOrigin,
+      adminKey,
+      publishableKey,
+      allowLocalAuth: true,
+      fetcher: createWorkersFetch(async (input, init) => {
+        assert.equal(init.redirect, 'manual');
+        return fetcher(input, init);
+      }),
+    });
+    const native = createNativeCronWorker(() => nativeRuntime);
     const nativeFetch = (path, token) =>
       native.fetch(
         new Request(brokerOrigin + path, {
@@ -841,7 +873,7 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
     );
     await Promise.all([
       native.scheduled(ctl, {}),
-      createNativeCronWorker(() => runtime).scheduled(ctl, {}),
+      createNativeCronWorker(() => nativeRuntime).scheduled(ctl, {}),
     ]);
     await native.scheduled(ctl, {});
     assert.deepEqual(await counts(), ['0', '0']);
@@ -850,6 +882,7 @@ async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
       'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
     );
     say('MATI_NATIVE_CRON_REAL_AUTH_RACE_DRAIN_PASS');
+    say('MATI_WORKERS_MANUAL_REDIRECT_FAIL_CLOSED_PASS');
   } finally {
     await psql(
       "DROP FUNCTION public.mati_rpc_v1(text,jsonb); REVOKE USAGE ON SCHEMA mati_private FROM service_role; DROP FUNCTION mati_private.rpc_dispatch_v1(text,jsonb); DROP FUNCTION mati_private.rpc_find_owned_fixture(uuid); DROP FUNCTION mati_private.rpc_count_owned_sessions(uuid); NOTIFY pgrst, 'reload schema';",
