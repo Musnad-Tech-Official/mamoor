@@ -1,4 +1,4 @@
-/* global Response:readonly, fetch:readonly */
+/* global Response:readonly, fetch:readonly, setTimeout:readonly, clearTimeout:readonly */
 // Single-Worker architecture: the provider's native scheduled event owns reaping.
 // HTTP cannot dispatch the scheduled handler; no cross-Worker binding is needed.
 import { createRpcBroker } from './hosted-rpc.mjs';
@@ -21,12 +21,64 @@ export function createWorkersFetch(fetcher = fetch) {
   };
 }
 
+// Incoming zero-byte POSTs may have an empty stream rather than a null body.
+// Read at most one chunk under a fixed deadline, never buffer or log body data.
+// Ambiguous framing or anything except proven EOF is denied before authorization.
+export async function normalizeEmptyPost(request) {
+  if (request.method !== 'POST') return request;
+  const length = request.headers.get('content-length');
+  if (
+    (length !== null && length !== '0') ||
+    request.headers.has('transfer-encoding') ||
+    request.bodyUsed
+  )
+    throw reject();
+  if (request.body === null) return request;
+  const reader = request.body.getReader();
+  let timer;
+  let empty = false;
+  try {
+    const first = await Promise.race([
+      reader.read(),
+      new Promise((_, fail) => {
+        timer = setTimeout(() => fail(reject()), 1000);
+      }),
+    ]);
+    if (!first.done || first.value !== undefined) throw reject();
+    empty = true;
+    return Object.freeze({
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      body: null,
+    });
+  } finally {
+    clearTimeout(timer);
+    if (empty) reader.releaseLock();
+    else void reader.cancel().catch(() => {});
+  }
+}
+
 export function createNativeCronWorker(makeBroker) {
   if (typeof makeBroker !== 'function') throw reject();
   return Object.freeze({
     async fetch(request, env) {
       try {
-        return await makeBroker(env).handle(request);
+        let envelope;
+        try {
+          envelope = await normalizeEmptyPost(request);
+        } catch {
+          return new Response('{"status":"denied"}', {
+            status: 400,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              Pragma: 'no-cache',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          });
+        }
+        return await makeBroker(env).handle(envelope);
       } catch {
         return new Response('{"status":"pending"}', {
           status: 503,
