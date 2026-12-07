@@ -19,3 +19,7 @@ Durable storage, rate limits, deployment origin, proxy handling, key management,
 Trace FR-017/018, AC-017/018, BR-016/018, NFR-009/011 and security/API architecture. Unit tests cover HTTP/cookie handling, origin/CSRF gates, input bounds and token-free responses. Actual isolated provider lifecycle, concurrency, rotation, expiry, durable storage, and final review remain separate evidence requirements.
 
 References: [Supabase sessions](https://supabase.com/docs/guides/auth/sessions), [OWASP CSRF prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
+
+## Portable session service
+
+The server-only session core now defines the atomic storage and verified provider ports. Its development candidates are an eight-hour absolute lifetime and a fifteen-minute inactivity lifetime. Every restore verifies identity with the provider, retains rotated credentials server-side, and cannot change the bound user ID. Uncertain logout or failed verification blocks further restore and preserves the cleanup record. The test-only in-memory store serializes operations but is not a production storage adapter. Storage commit uncertainty and ambiguous upstream account/session creation need durable compensation and fail-closed operational handling before activation; an in-process test cannot prove either. Concurrent HTTP responses also require client-side generation fencing. The core does not run a server or grant authorization.
