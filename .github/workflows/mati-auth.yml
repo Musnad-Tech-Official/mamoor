@@ -97,6 +97,37 @@ jobs:
           supabase start --help >/dev/null
           supabase stop --help >/dev/null
           supabase init >"$RUNNER_TEMP/mati-start.log" 2>&1
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import tomllib
+          path = pathlib.Path("supabase/config.toml")
+          text = path.read_text()
+          before = tomllib.loads(text)
+          start = re.search(r"(?m)^\[auth\]\s*$", text)
+          assert start
+          following = re.search(r"(?m)^\[", text[start.end():])
+          end = start.end() + following.start() if following else len(text)
+          block = text[start.end():end]
+          changes = {
+              "site_url": '"https://mamoor.test"',
+              "additional_redirect_urls": '["https://mamoor.test/auth/activate", "https://mamoor.test/auth/recovery"]',
+              "enable_signup": "false",
+          }
+          for key, value in changes.items():
+              block, count = re.subn(r"(?m)^" + key + r"\s*=.*$", key + " = " + value, block)
+              assert count == 1
+          updated = text[:start.end()] + block + text[end:]
+          after = tomllib.loads(updated)
+          before["auth"].update({
+              "site_url": "https://mamoor.test",
+              "additional_redirect_urls": ["https://mamoor.test/auth/activate", "https://mamoor.test/auth/recovery"],
+              "enable_signup": False,
+          })
+          assert after == before
+          path.write_text(updated)
+          PY
+          echo MATI_LOCAL_AUTH_CONFIG_PASS
           if ! supabase start >>"$RUNNER_TEMP/mati-start.log" 2>&1; then
             echo MATI_STACK_START_FAILED
             exit 1
@@ -259,3 +290,4 @@ jobs:
           timeout 150 node --experimental-strip-types apps/universal/tests/.mati-auth-probe.mjs "$RUNNER_TEMP/mati-status.json"
           echo MATI_REPEAT_AFTER_FAILURE_PASS
           timeout 150 node apps/universal/tests/mati-bff.integration.mjs "$RUNNER_TEMP/mati-status.json"
+          timeout 150 node apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json"
