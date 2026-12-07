@@ -16,21 +16,13 @@ import type {
   IdentityState,
 } from '../../lib/auth/controller';
 import { createIdentityLifecycle } from '../../lib/auth/lifecycle';
+import type { AuthScreenActions, MfaStatus, MfaEnrollment } from '../../lib/auth/actions';
 import { useFontStatus } from '../../providers/FontProvider';
 import { useTheme } from '../../providers/ThemeProvider';
 
 type Identity = ReturnType<typeof createIdentityController>;
 type Lifecycle = ReturnType<typeof createIdentityLifecycle>;
 type Mode = 'login' | 'activate' | 'forgot' | 'reset' | 'mfa';
-
-/** UI actions must implement their own trusted transport and session binding.
- * They return only a generic outcome, never provider session credentials. */
-export type AuthScreenActions = {
-  requestRecovery(email: string): Promise<boolean>;
-  activate(tokenHash: string, password: string): Promise<boolean>;
-  resetPassword(tokenHash: string, password: string): Promise<boolean>;
-  verifyMfa(code: string): Promise<boolean>;
-};
 
 const copy = {
   ar: {
@@ -40,6 +32,10 @@ const copy = {
     forgot: 'نسيت كلمة المرور؟',
     reset: 'إعادة تعيين كلمة المرور',
     mfa: 'التحقق متعدد العوامل',
+    factors: 'التحقق من عوامل المصادقة',
+    enroll: 'إعداد تطبيق المصادقة',
+    factor: 'عامل المصادقة',
+    setup: 'أدخل مفتاح الإعداد في تطبيق المصادقة ثم أدخل الرمز الناتج.',
     email: 'البريد الإلكتروني',
     password: 'كلمة المرور',
     newPassword: 'كلمة المرور الجديدة',
@@ -66,6 +62,10 @@ const copy = {
     forgot: 'Forgot password?',
     reset: 'Reset password',
     mfa: 'Multi-factor verification',
+    factors: 'Check authentication factors',
+    enroll: 'Set up authenticator',
+    factor: 'Authenticator',
+    setup: 'Enter the setup key in your authenticator app, then enter the generated code.',
     email: 'Email address',
     password: 'Password',
     newPassword: 'New password',
@@ -107,6 +107,9 @@ export function AuthScreen({
   const [password, setPassword] = useState('');
   const [token, setToken] = useState('');
   const [code, setCode] = useState('');
+  const [mfaStatus, setMfaStatus] = useState<MfaStatus | null>(null);
+  const [enrollment, setEnrollment] = useState<MfaEnrollment | null>(null);
+  const [factorId, setFactorId] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   const life = useRef<Lifecycle | null>(null);
@@ -123,6 +126,9 @@ export function AuthScreen({
     setPassword('');
     setToken('');
     setCode('');
+    setMfaStatus(null);
+    setEnrollment(null);
+    setFactorId('');
     setMessage(null);
   }, []);
 
@@ -166,6 +172,44 @@ export function AuthScreen({
     setMode(next);
   }
 
+  async function loadMfa(enroll = false) {
+    const lifecycle = life.current;
+    if (!actions || !lifecycle || !active.current || working.current || state.kind !== 'identity-verified') return;
+    const ticket = ++epoch.current;
+    working.current = true;
+    setBusy(true);
+    setMessage(null);
+    let status: MfaStatus | null = null;
+    let setup: MfaEnrollment | null = null;
+    try {
+      const ok = await lifecycle.runTask('identity-verified', async () => {
+        if (enroll) {
+          setup = await actions.enrollMfa();
+          return setup !== null;
+        }
+        status = await actions.inspectMfa();
+        return status !== null;
+      });
+      if (active.current && mounted.current && epoch.current === ticket) {
+        if (!ok) setMessage('generic');
+        else if (setup) {
+          const result = setup as MfaEnrollment;
+          setEnrollment(result);
+          setFactorId(result.factorId);
+        } else if (status) {
+          const result = status as MfaStatus;
+          setMfaStatus(result);
+          setFactorId(result.factorIds[0] ?? '');
+        }
+      }
+    } catch {
+      if (active.current && mounted.current && epoch.current === ticket) setMessage('generic');
+    } finally {
+      working.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   async function submit() {
     if (!active.current || working.current) return;
     if (mode === 'mfa' && state.kind !== 'identity-verified') return;
@@ -173,7 +217,7 @@ export function AuthScreen({
     const lifecycle = life.current;
     if (!lifecycle) return;
     const currentMode = mode;
-    const entered = { email, password, token, code };
+    const entered = { email, password, token, code, factorId };
     setPassword('');
     setToken('');
     setCode('');
@@ -208,10 +252,15 @@ export function AuthScreen({
         returnToLogin = ok;
       } else {
         const ok = await lifecycle.runTask('identity-verified', async () => {
-          if (!(await actions.verifyMfa(entered.code))) return false;
+          if (!(await actions.verifyMfa(entered.factorId, entered.code))) return false;
           return identity.restore();
         });
         result = ok ? 'mfaSuccess' : 'generic';
+        if (ok && active.current && mounted.current && epoch.current === ticket) {
+          setEnrollment(null);
+          setMfaStatus(null);
+          setFactorId('');
+        }
       }
     } catch {
       result = currentMode === 'forgot' ? 'recovery' : 'generic';
@@ -377,11 +426,28 @@ export function AuthScreen({
                   {field(text.newPassword, password, setPassword, true)}
                 </>
               )}
-              {mode === 'mfa' && field(text.code, code, setCode, true, true)}
+              {mode === 'mfa' && (
+                <>
+                  {!mfaStatus && !enrollment && action(text.factors, () => void loadMfa(), busy || !actions)}
+                  {mfaStatus && !enrollment && mfaStatus.factorIds.map((id, index) => (
+                    <View key={id}>
+                      {action(text.factor + ' ' + (index + 1) + (factorId === id ? ' ✓' : ''), () => setFactorId(id), busy)}
+                    </View>
+                  ))}
+                  {mfaStatus && !enrollment && mfaStatus.factorIds.length === 0 && mfaStatus.nextLevel === 'aal1' && action(text.enroll, () => void loadMfa(true), busy || !actions)}
+                  {enrollment && (
+                    <>
+                      <Text style={[styles.body, { color: colors.text, textAlign: align }]}>{text.setup}</Text>
+                      <Text selectable style={[styles.body, { color: colors.text, textAlign: 'center' }]}>{enrollment.secret}</Text>
+                    </>
+                  )}
+                  {factorId !== '' && field(text.code, code, setCode, true, true)}
+                </>
+              )}
               {action(
                 mode === 'login' ? text.login : text.submit,
                 () => void submit(),
-                busy || (mode !== 'login' && !actions),
+                busy || (mode !== 'login' && !actions) || (mode === 'mfa' && !factorId),
               )}
               {mode === 'login' ? (
                 <>
