@@ -19,6 +19,7 @@ import {
   createCloudflareBroker,
   createCloudflareScheduler,
 } from './hosted-cloudflare.mjs';
+import { createRpcBroker, createRpcScheduler } from './hosted-rpc.mjs';
 
 const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const db = new URL(status.DB_URL),
@@ -549,6 +550,7 @@ async function proveRuntime() {
   assert.equal(await open(), '0');
   say('MATI_RUNTIME_SIGNED_ISSUE_SCHEDULED_CLEANUP_PASS');
   await proveCloudflare({ policy, mint, fetcher, brokerOrigin, authOrigin });
+  await proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin });
 }
 // Actual pinned node-postgres, with synthetic Cloudflare bindings only.
 // Map the one immutable test HTTPS Auth origin to the disposable local API.
@@ -655,6 +657,155 @@ async function proveCloudflare({
   );
   assert.equal(opened, ended);
   say('MATI_CLOUDFLARE_REAL_PG_ROLE_REPLAY_CLEANUP_PASS');
+}
+// Real local Data API and Auth. No additional database credential at runtime.
+async function proveRpc({ policy, mint, fetcher, brokerOrigin, authOrigin }) {
+  await psql(readFileSync('tools/mati/hosted-rpc.sql', 'utf8'));
+  const direct = async (key, op, args, jwt) => {
+    const headers = { apikey: key, 'Content-Type': 'application/json' };
+    if (jwt) headers.Authorization = 'Bearer ' + jwt;
+    else if (key.split('.').length === 3)
+      headers.Authorization = 'Bearer ' + key;
+    return fetch(authOrigin + '/rest/v1/rpc/mati_rpc_v1', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ p_op: op, p_args: args }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+  };
+  try {
+    // PostgREST reload is asynchronous; poll only an idle non-mutating call.
+    let ready = false;
+    for (let i = 0; i < 30; i++) {
+      const r = await direct(adminKey, 'claim_due', []);
+      if (r.ok) {
+        assert.deepEqual(await r.json(), []);
+        ready = true;
+        break;
+      }
+      await r.body?.cancel();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    assert.ok(ready);
+    say('MATI_RPC_REAL_REST_READY_PASS');
+    const noAnon = await direct(publishableKey, 'claim_due', []);
+    assert.ok(!noAnon.ok);
+    await noAnon.body?.cancel();
+    for (const [op, args] of [
+      ['arbitrary_sql', ['SELECT 1']],
+      ['claim_due', ['extra']],
+      ['find_owned', ['bad-uuid']],
+    ]) {
+      const r = await direct(adminKey, op, args);
+      assert.ok(!r.ok);
+      await r.body?.cancel();
+    }
+    const [acl] = await query(
+      "SELECT has_table_privilege('service_role','mati_private.lease','SELECT') AS raw_lease,has_function_privilege('anon','public.mati_rpc_v1(text,jsonb)','EXECUTE') AS anon_exec,has_function_privilege('authenticated','public.mati_rpc_v1(text,jsonb)','EXECUTE') AS auth_exec,has_function_privilege('service_role','mati_private.rpc_find_owned_fixture(uuid)','EXECUTE') AS helper_exec",
+    );
+    assert.deepEqual(
+      [acl.raw_lease, acl.anon_exec, acl.auth_exec, acl.helper_exec],
+      [false, false, false, false],
+    );
+    say('MATI_RPC_GRANTS_AND_INVALID_OPERATIONS_PASS');
+    const runtime = createRpcBroker({
+      policy,
+      brokerOrigin,
+      authOrigin,
+      adminKey,
+      publishableKey,
+      fetcher,
+      allowLocalAuth: true,
+    });
+    const invoke = (path, token, base = brokerOrigin) =>
+      runtime.handle(
+        new Request(base + path, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token },
+        }),
+      );
+    assert.equal((await invoke('/issue', 'bad')).status, 401);
+    assert.equal((await invoke('/reap', 'a'.repeat(64))).status, 400);
+    assert.equal(
+      (await invoke('/issue', mint(), 'https://foreign.invalid')).status,
+      400,
+    );
+    const token = mint({ run_id: '390' });
+    const issued = await invoke('/issue', token);
+    assert.equal(issued.status, 201);
+    assert.equal((await invoke('/issue', token)).status, 409);
+    const fixture = await issued.json();
+    const headers = {
+      apikey: publishableKey,
+      'Content-Type': 'application/json',
+    };
+    if (publishableKey.split('.').length === 3)
+      headers.Authorization = 'Bearer ' + publishableKey;
+    const session = await fetch(authOrigin + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ email: fixture.email, password: fixture.password }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.ok(session.ok);
+    const user = await session.json();
+    assert.equal(user.user.id, fixture.userId);
+    const noUser = await direct(
+      publishableKey,
+      'claim_due',
+      [],
+      user.access_token,
+    );
+    assert.ok(!noUser.ok);
+    await noUser.body?.cancel();
+    assert.deepEqual(await counts(), ['1', '1']);
+    assert.equal(
+      (await invoke('/cleanup', mint({ run_id: '390' }))).status,
+      200,
+    );
+    assert.deepEqual(await counts(), ['0', '0']);
+    assert.equal(await open(), '0');
+    say('MATI_RPC_SIGNED_ISSUE_REPLAY_AUTH_CLEANUP_PASS');
+    const orphan = await invoke('/issue', mint({ run_id: '391' }));
+    assert.equal(orphan.status, 201);
+    await signIn(await orphan.json());
+    await psql(
+      "UPDATE mati_private.lease SET expires_at=now()-interval '1 second' WHERE run_id='391';",
+    );
+    const scheduler = createRpcScheduler({ reapDue: runtime.reapDue });
+    const ctl = { cron: '* * * * *' };
+    assert.deepEqual(Object.keys(scheduler), ['scheduled']);
+    await scheduler.scheduled(ctl, {});
+    assert.deepEqual(await counts(), ['1', '1']);
+    await assert.rejects(
+      scheduler.scheduled(ctl, { MATI_AUTH_ADMIN_KEY: 'not-real' }),
+    );
+    await psql(
+      'UPDATE mati_private.control SET scheduler_enabled=true WHERE singleton;',
+    );
+    await Promise.all([
+      scheduler.scheduled(ctl, {}),
+      createRpcScheduler({ reapDue: runtime.reapDue }).scheduled(ctl, {}),
+    ]);
+    await scheduler.scheduled(ctl, {});
+    assert.deepEqual(await counts(), ['0', '0']);
+    assert.equal(await open(), '0');
+    await psql(
+      'UPDATE mati_private.control SET scheduler_enabled=false WHERE singleton;',
+    );
+    say('MATI_RPC_INTERNAL_SCHEDULER_RACE_DRAIN_PASS');
+  } finally {
+    await psql(
+      'DROP FUNCTION public.mati_rpc_v1(text,jsonb); REVOKE USAGE ON SCHEMA mati_private FROM service_role; DROP FUNCTION mati_private.rpc_dispatch_v1(text,jsonb); DROP FUNCTION mati_private.rpc_find_owned_fixture(uuid); DROP FUNCTION mati_private.rpc_count_owned_sessions(uuid); NOTIFY pgrst, \'reload schema\';',
+    );
+  }
+  const [gone] = await query(
+    "SELECT to_regprocedure('public.mati_rpc_v1(text,jsonb)') IS NULL AS gone",
+  );
+  assert.equal(gone.gone, true);
+  say('MATI_RPC_ROLLBACK_PASS');
 }
 async function main() {
   const attack = "x'; SELECT pg_sleep(100); --";
