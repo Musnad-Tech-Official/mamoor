@@ -56,12 +56,22 @@ function recordValue(record) {
     refresh_token.length > 8192
   )
     throw rejected();
+  const pending = record.mfaPending;
+  if (
+    pending !== undefined &&
+    (typeof pending?.factorId !== 'string' ||
+      !UUID.test(pending.factorId) ||
+      !Number.isSafeInteger(pending.expiresAt) ||
+      pending.expiresAt < 0)
+  )
+    throw rejected();
   return {
     userId: record.userId,
     session: { access_token, refresh_token },
     absoluteUntil: record.absoluteUntil,
     idleUntil: record.idleUntil,
     blocked: record.blocked,
+    ...(pending ? { mfaPending: { factorId: pending.factorId, expiresAt: pending.expiresAt } } : {}),
   };
 }
 

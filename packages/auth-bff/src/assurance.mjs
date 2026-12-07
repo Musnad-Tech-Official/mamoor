@@ -37,8 +37,16 @@ export function createAssuranceService(makeClient) {
       !['aal1', 'aal2'].includes(aal.data?.nextLevel)
     )
       return null;
+    const factors = verified.data.user.factors ?? [];
+    if (!Array.isArray(factors) || factors.length > 10) return null;
+    const factorIds = factors
+      .filter((factor) => factor.factor_type === 'totp' && factor.status === 'verified')
+      .map((factor) => factor.id);
+    if (factorIds.some((id) => typeof id !== 'string' || !UUID.test(id)))
+      return null;
     return {
       auth,
+      factorIds,
       session: {
         access_token: active.access_token,
         refresh_token: active.refresh_token,
@@ -56,6 +64,8 @@ export function createAssuranceService(makeClient) {
           ? {
               kind: 'verified',
               level: state.level,
+              nextLevel: state.nextLevel,
+              factorIds: state.factorIds,
               session: state.session,
             }
           : denied();
@@ -107,8 +117,13 @@ export function createAssuranceService(makeClient) {
           challengeId: challenge.data.id,
           code,
         });
+        if (verification.error)
+          return {
+            ...denied(),
+            session: state.session,
+            retryable: verification.error.code === 'mfa_verification_failed',
+          };
         if (
-          verification.error ||
           typeof verification.data?.access_token !== 'string' ||
           typeof verification.data.refresh_token !== 'string'
         )

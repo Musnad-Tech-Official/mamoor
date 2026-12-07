@@ -136,13 +136,58 @@ export function createHttpBoundary(expectedOrigin) {
       '/auth/sign-in': 'sign-in',
       '/auth/restore': 'restore',
       '/auth/sign-out': 'sign-out',
+      '/auth/recovery/request': 'recovery-request',
+      '/auth/activation/consume': 'activation-consume',
+      '/auth/recovery/consume': 'recovery-consume',
+      '/auth/mfa/status': 'mfa-status',
+      '/auth/mfa/enroll': 'mfa-enroll',
+      '/auth/mfa/verify': 'mfa-verify',
     }[url.pathname];
     if (!action) throw new Error('Route rejected');
     const id = readSessionCookie(request.headers.get('cookie'));
     const body = await readBoundedJson(request);
     const keys = Object.keys(body);
+    const exact = (...fields) =>
+      keys.length === fields.length &&
+      fields.every((field) => Object.hasOwn(body, field));
+    if (action === 'recovery-request') {
+      if (
+        id !== null ||
+        !exact('email') ||
+        typeof body.email !== 'string' ||
+        body.email.length > 254
+      )
+        throw new Error('Request rejected');
+      return { action, id, email: body.email };
+    }
+    if (action === 'activation-consume' || action === 'recovery-consume') {
+      if (
+        id !== null ||
+        !exact('tokenHash', 'password') ||
+        typeof body.tokenHash !== 'string' ||
+        !/^[A-Za-z0-9_-]{20,512}$/.test(body.tokenHash) ||
+        typeof body.password !== 'string' ||
+        body.password.length < 12 ||
+        body.password.length > 1024
+      )
+        throw new Error('Request rejected');
+      return { action, id, tokenHash: body.tokenHash, password: body.password };
+    }
+    if (action === 'mfa-verify') {
+      if (
+        id === null ||
+        !exact('factorId', 'code') ||
+        typeof body.factorId !== 'string' ||
+        !UUID.test(body.factorId) ||
+        typeof body.code !== 'string' ||
+        !/^\d{6}$/.test(body.code)
+      )
+        throw new Error('Request rejected');
+      return { action, id, factorId: body.factorId, code: body.code };
+    }
     if (action !== 'sign-in') {
-      if (keys.length !== 0) throw new Error('Unexpected fields');
+      if (keys.length !== 0 || (action.startsWith('mfa-') && id === null))
+        throw new Error('Unexpected fields');
       return { action, id };
     }
     if (
@@ -184,6 +229,10 @@ export function identityResponse(state, cookie = null) {
     body = { kind: 'blocked' };
     status = 503;
   }
+  return privateResponse(body, status, cookie);
+}
+
+function privateResponse(body, status, cookie = null) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store, private',
@@ -193,4 +242,49 @@ export function identityResponse(state, cookie = null) {
   };
   if (cookie !== null) headers['Set-Cookie'] = cookie;
   return new Response(JSON.stringify(body), { status, headers });
+}
+
+// Only explicit public response shapes. Never pass provider objects through.
+export function actionResponse(result) {
+  if (
+    ['request-accepted', 'password-updated', 'mfa-rejected'].includes(
+      result?.kind,
+    )
+  )
+    return privateResponse({ kind: result.kind }, 200);
+  if (result?.kind === 'mfa-verified' && result.level === 'aal2')
+    return privateResponse({ kind: 'mfa-verified', level: 'aal2' }, 200);
+  if (
+    result?.kind === 'mfa-status' &&
+    ['aal1', 'aal2'].includes(result.level) &&
+    ['aal1', 'aal2'].includes(result.nextLevel) &&
+    Array.isArray(result.factorIds) &&
+    result.factorIds.length <= 10 &&
+    result.factorIds.every((id) => typeof id === 'string' && UUID.test(id))
+  )
+    return privateResponse(
+      {
+        kind: 'mfa-status',
+        level: result.level,
+        nextLevel: result.nextLevel,
+        factorIds: [...result.factorIds],
+      },
+      200,
+    );
+  if (
+    result?.kind === 'mfa-enrollment' &&
+    typeof result.factorId === 'string' &&
+    UUID.test(result.factorId) &&
+    typeof result.secret === 'string' &&
+    /^[A-Z2-7]{16,128}$/.test(result.secret)
+  )
+    return privateResponse(
+      {
+        kind: 'mfa-enrollment',
+        factorId: result.factorId,
+        secret: result.secret,
+      },
+      200,
+    );
+  return identityResponse({ kind: 'blocked' });
 }
