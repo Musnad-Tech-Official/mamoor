@@ -38,8 +38,7 @@ export function createRpcPort({
   check(
     typeof adminKey === 'string' &&
       adminKey.length > 20 &&
-      (adminKey.startsWith('sb_secret_') ||
-        adminKey.split('.').length === 3),
+      (adminKey.startsWith('sb_secret_') || adminKey.split('.').length === 3),
   );
   const counts = Object.freeze({
     reserve: 5,
@@ -115,8 +114,7 @@ export function createRpcPort({
         throw denied();
       },
       isCurrent: async (l) => !!(await rpc('is_current', leaseArgs(l))),
-      recordFound: async (l, id) =>
-        rpc('record_found', [...leaseArgs(l), id]),
+      recordFound: async (l, id) => rpc('record_found', [...leaseArgs(l), id]),
       defer: async (l) => {
         await rpc('defer', leaseArgs(l));
       },
