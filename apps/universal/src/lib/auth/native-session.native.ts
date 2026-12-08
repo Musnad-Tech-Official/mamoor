@@ -12,7 +12,8 @@ import {
 } from './secure-storage';
 import { createSdkTransport } from './sdk-transport';
 
-let makeActions: ((origin: string) => ReturnType<typeof createNativeAuthActions>) | undefined;
+let makeActions:
+  ((origin: string) => ReturnType<typeof createNativeAuthActions>) | undefined;
 let actionPort: ReturnType<typeof createNativeAuthActions> | undefined;
 let actionOrigin: string | undefined;
 
@@ -53,16 +54,16 @@ export function getNativeIdentityController() {
       },
     });
     const transport = createSdkTransport(client.auth, async () => {
-        let failed = false;
-        for (const key of NATIVE_STORAGE_KEYS) {
-          try {
-            await storage.removeItem(key);
-          } catch {
-            failed = true;
-          }
+      let failed = false;
+      for (const key of NATIVE_STORAGE_KEYS) {
+        try {
+          await storage.removeItem(key);
+        } catch {
+          failed = true;
         }
-        if (failed) throw new Error('Secure storage cleanup unconfirmed');
-      });
+      }
+      if (failed) throw new Error('Secure storage cleanup unconfirmed');
+    });
     controller = createIdentityController({
       ...transport,
       signIn: (email, password) => {
@@ -74,14 +75,20 @@ export function getNativeIdentityController() {
         return transport.signOut();
       },
     });
-    makeActions = (origin) => createNativeAuthActions({
-      auth: client.auth,
-      freshAuth: () => createClient(config.url, config.publishableKey, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-      }).auth,
-      origin,
-      state: () => controller?.state() ?? { kind: 'blocked' },
-    });
+    makeActions = (origin) =>
+      createNativeAuthActions({
+        auth: client.auth,
+        freshAuth: () =>
+          createClient(config.url, config.publishableKey, {
+            auth: {
+              persistSession: false,
+              autoRefreshToken: false,
+              detectSessionInUrl: false,
+            },
+          }).auth,
+        origin,
+        state: () => controller?.state() ?? { kind: 'blocked' },
+      });
   } catch {
     controller = null;
   }

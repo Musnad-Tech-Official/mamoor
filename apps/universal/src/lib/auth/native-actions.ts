@@ -70,7 +70,12 @@ export function createNativeAuthActions({
       .filter((f) => f.factor_type === 'totp' && f.status === 'verified')
       .map((f) => f.id);
     if (!factorIds.every(validId)) return null;
-    return { userId: user.id, level, nextLevel, factorIds };
+    return {
+      userId: user.id,
+      level: level === 'aal2' ? ('aal2' as const) : ('aal1' as const),
+      nextLevel: nextLevel === 'aal2' ? ('aal2' as const) : ('aal1' as const),
+      factorIds,
+    };
   }
 
   async function consume(
@@ -163,7 +168,11 @@ export function createNativeAuthActions({
     async enrollMfa() {
       try {
         const value = await current();
-        if (!value || pending || (value.level !== 'aal2' && value.nextLevel === 'aal2'))
+        if (
+          !value ||
+          pending ||
+          (value.level !== 'aal2' && value.nextLevel === 'aal2')
+        )
           return null;
         const result = await auth.mfa.enroll({ factorType: 'totp' });
         if (result.error) return null;
@@ -177,7 +186,11 @@ export function createNativeAuthActions({
           blocked = true;
           return null;
         }
-        pending = { userId: value.userId, factorId: data.id, expiresAt: now() + 600000 };
+        pending = {
+          userId: value.userId,
+          factorId: data.id,
+          expiresAt: now() + 600000,
+        };
         return { factorId: data.id, secret: data.totp.secret };
       } catch {
         blocked = true;
@@ -206,7 +219,11 @@ export function createNativeAuthActions({
           return false;
         }
         const checked = await current();
-        if (!checked || checked.userId !== value.userId || checked.level !== 'aal2') {
+        if (
+          !checked ||
+          checked.userId !== value.userId ||
+          checked.level !== 'aal2'
+        ) {
           blocked = true;
           return false;
         }

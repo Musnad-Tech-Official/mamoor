@@ -7,7 +7,11 @@ import { createClient } from '@supabase/supabase-js';
 import { createNativeAuthActions } from '../src/lib/auth/native-actions.ts';
 import { createIdentityController } from '../src/lib/auth/controller.ts';
 import { createSdkTransport } from '../src/lib/auth/sdk-transport.ts';
-import { createSecureSessionStorage, NATIVE_SESSION_KEY, NATIVE_STORAGE_KEYS } from '../src/lib/auth/secure-storage.ts';
+import {
+  createSecureSessionStorage,
+  NATIVE_SESSION_KEY,
+  NATIVE_STORAGE_KEYS,
+} from '../src/lib/auth/secure-storage.ts';
 
 const emit = (stage) => process.stdout.write(stage + '\n');
 const check = (condition) => {
@@ -189,13 +193,18 @@ async function main() {
     throw new Error('MATI mail capture unavailable');
   }
 
-
   // Native SDK session storage contract on the runner, not a device keychain.
   const backing = new Map();
   const storage = createSecureSessionStorage({
-    async getItem(key) { return backing.get(key) ?? null; },
-    async setItem(key, value) { backing.set(key, value); },
-    async removeItem(key) { backing.delete(key); },
+    async getItem(key) {
+      return backing.get(key) ?? null;
+    },
+    async setItem(key, value) {
+      backing.set(key, value);
+    },
+    async removeItem(key) {
+      backing.delete(key);
+    },
   });
   const client = createClient(api.origin, userKey, {
     auth: {
@@ -244,35 +253,49 @@ async function main() {
     const invitation = await tokenFor('invite', origin + '/auth/activate');
     check(await actions.activate(invitation, password));
     check(counts() === '1,0' && backing.size === 0);
-    check(!await actions.activate(invitation, changed));
+    check(!(await actions.activate(invitation, changed)));
     emit('MATI_NATIVE_ACTION_ACTIVATION_PASS');
     check(await controller.signIn(email, password));
     check(controller.state().userId === userId && backing.size > 0);
-    check(!await actions.requestRecovery(email));
-    check(await controller.signOut() && backing.size === 0 && counts() === '1,0');
+    check(!(await actions.requestRecovery(email)));
+    check(
+      (await controller.signOut()) && backing.size === 0 && counts() === '1,0',
+    );
     check(await actions.requestRecovery(email));
     const recovery = await tokenFor('recovery', origin + '/auth/recovery');
     check(await actions.resetPassword(recovery, changed));
-    check(!await actions.resetPassword(recovery, password));
+    check(!(await actions.resetPassword(recovery, password)));
     check(counts() === '1,0' && backing.size === 0);
-    check(!await controller.signIn(email, password));
+    check(!(await controller.signIn(email, password)));
     emit('MATI_NATIVE_ACTION_RECOVERY_PASS');
     check(await controller.signIn(email, changed));
     check(controller.state().userId === userId);
     const status = await actions.inspectMfa();
     check(status?.level === 'aal1' && status.factorIds.length === 0);
     const enrollment = await actions.enrollMfa();
-    check(enrollment && !await actions.enrollMfa());
+    check(enrollment && !(await actions.enrollMfa()));
     const correct = totp(enrollment.secret);
-    check(!await actions.verifyMfa(enrollment.factorId, correct === '000000' ? '111111' : '000000'));
+    check(
+      !(await actions.verifyMfa(
+        enrollment.factorId,
+        correct === '000000' ? '111111' : '000000',
+      )),
+    );
     emit('MATI_NATIVE_ACTION_WRONG_CODE_PASS');
-    check(await actions.verifyMfa(enrollment.factorId, totp(enrollment.secret)));
+    check(
+      await actions.verifyMfa(enrollment.factorId, totp(enrollment.secret)),
+    );
     const elevated = await actions.inspectMfa();
-    check(elevated?.level === 'aal2' && elevated.factorIds.includes(enrollment.factorId));
-    check(await controller.restore() && controller.state().userId === userId);
+    check(
+      elevated?.level === 'aal2' &&
+        elevated.factorIds.includes(enrollment.factorId),
+    );
+    check((await controller.restore()) && controller.state().userId === userId);
     emit('MATI_NATIVE_ACTION_AAL2_PASS');
-    check(await controller.signOut() && backing.size === 0 && counts() === '1,0');
-    check(await actions.inspectMfa() === null);
+    check(
+      (await controller.signOut()) && backing.size === 0 && counts() === '1,0',
+    );
+    check((await actions.inspectMfa()) === null);
     emit('MATI_NATIVE_ACTION_LOGOUT_PASS');
     success = true;
   } catch {
