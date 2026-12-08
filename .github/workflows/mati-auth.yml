@@ -178,6 +178,42 @@ jobs:
           fi
           supabase status -o json >"$RUNNER_TEMP/mati-status.json" 2>>"$RUNNER_TEMP/mati-start.log"
           echo MATI_STACK_STARTED
+          # Read only the exact local container's effective config; never print its environment.
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from urllib.parse import urlsplit
+          name = "supabase_auth_mati"
+          raw = subprocess.check_output(["docker", "inspect", name], timeout=10)
+          obj, = json.loads(raw)
+          assert obj["Name"] == "/" + name and obj["State"]["Running"]
+          env = dict(item.split("=", 1) for item in obj["Config"]["Env"] if "=" in item)
+          configured = True
+          for flow, subject in (("INVITE", "Mamoor test invitation"), ("RECOVERY", "Mamoor test recovery")):
+              key = "GOTRUE_MAILER_TEMPLATES_" + flow
+              value = env.get(key, "")
+              url = urlsplit(value)
+              # Emit classifications only, never the URL or any environment value.
+              present = bool(value)
+              local = url.scheme == "http" and bool(url.hostname) and url.hostname.startswith("supabase_") and url.hostname.endswith("_mati") and not url.username and not url.password
+              subject_ok = env.get("GOTRUE_MAILER_SUBJECTS_" + flow) == subject
+              print("MATI_TEMPLATE_" + flow + ("_PRESENT" if present else "_MISSING"))
+              print("MATI_TEMPLATE_" + flow + ("_LOCAL_URL" if local else "_OTHER_URL"))
+              print("MATI_TEMPLATE_" + flow + ("_SUBJECT_MATCH" if subject_ok else "_SUBJECT_OTHER"))
+              configured = configured and present and local and subject_ok
+          print("MATI_OTP_EXPIRY_" + ("60_PASS" if env.get("GOTRUE_MAILER_OTP_EXP") == "60" else "OTHER"))
+          if configured:
+              subprocess.run(["docker", "restart", name], check=True, stdout=subprocess.DEVNULL, timeout=30)
+              print("MATI_TEMPLATE_LOCAL_AUTH_RESTART_PASS")
+          PY
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:54321/auth/v1/health >/dev/null 2>&1; then
+              echo MATI_LOCAL_AUTH_HEALTH_PASS
+              break
+            fi
+            test "$attempt" != 30
+            sleep 1
+          done
           cd "$repo"
           cat > apps/universal/tests/.mati-auth-probe.mjs <<'MATI_JS'
           import { randomBytes, randomUUID } from 'node:crypto';
@@ -350,12 +386,7 @@ jobs:
             done
             if test -z "$browser"; then
               echo MATI_BROWSER_RUNNER_BINARY_MISSING
-              mkdir -p "$RUNNER_TEMP/mati-browser-tool"
-              curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 180 --max-filesize 250000000 https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.77/linux64/chrome-linux64.zip -o "$RUNNER_TEMP/mati-browser-tool/chrome.zip"
-              sha256sum "$RUNNER_TEMP/mati-browser-tool/chrome.zip" | cut -d' ' -f1
-              unzip -q "$RUNNER_TEMP/mati-browser-tool/chrome.zip" -d "$RUNNER_TEMP/mati-browser-tool"
-              browser="$RUNNER_TEMP/mati-browser-tool/chrome-linux64/chrome"
-              "$browser" --version | grep -F '151.0.7922.77'
+              exit 1
             fi
             export MATI_BROWSER_BIN="$browser"
             "$browser" --version

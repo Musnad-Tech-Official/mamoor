@@ -122,42 +122,68 @@ jobs:
           cat > "$RUNNER_TEMP/b007-ui.py" <<'PY'
           import re, subprocess, sys, time
           import xml.etree.ElementTree as ET
+          size = None
           adb, activity = sys.argv[1:]
           def run(*args):
               return subprocess.run([adb, '-s', 'emulator-5554', *args], check=True, capture_output=True, text=True, timeout=20).stdout
-          def node(label, prefix=False):
-              for _ in range(24):
+          def bounds(n):
+              return tuple(map(int,re.findall(r'\d+',n.get('bounds',''))))
+          def node(label, prefix=False, editable=False, scroll=True):
+              global size
+              if size is None:
+                  dimensions = re.findall(r'(\d+)x(\d+)',run('shell','wm','size'))
+                  assert dimensions
+                  size = tuple(map(int,dimensions[-1]))
+              width,height = size
+              for attempt in range(20):
                   try:
                       run('shell','uiautomator','dump','/sdcard/mati-ui.xml')
                       root = ET.fromstring(run('shell','cat','/sdcard/mati-ui.xml'))
                       for n in root.iter('node'):
                           vals = [n.get('text',''), n.get('content-desc','')]
-                          if any(v.startswith(label) if prefix else v == label for v in vals):
+                          if editable and n.get('class') != 'android.widget.EditText':
+                              continue
+                          if not any(v.startswith(label) if prefix else v == label for v in vals):
+                              continue
+                          x1,y1,x2,y2 = bounds(n)
+                          if x2 > x1 and y2 > y1 and 0 <= y1 < y2 <= height:
                               return n
-                  except (subprocess.SubprocessError, ET.ParseError):
+                      if scroll and attempt in (1,3,5,7,9,11):
+                          direction = -1 if attempt <= 5 else 1
+                          a,b = int(height*.78),int(height*.25)
+                          if direction > 0: a,b = b,a
+                          run('shell','input','swipe',str(width//2),str(a),str(width//2),str(b),'350')
+                  except (subprocess.SubprocessError, ET.ParseError, ValueError):
                       pass
-                  time.sleep(2)
-              raise RuntimeError('Expected UI element unavailable')
+                  time.sleep(1)
+              raise RuntimeError('Expected synthetic UI element unavailable: '+label)
           def tap(label):
               n = node(label)
-              x1,y1,x2,y2 = map(int,re.findall(r'\d+',n.get('bounds','')))
+              x1,y1,x2,y2 = bounds(n)
               run('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2))
+              time.sleep(.5)
           def fill(label,value):
-              tap(label)
+              n = node(label,editable=True)
+              x1,y1,x2,y2 = bounds(n)
+              run('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2))
               run('shell','input','text',value)
               run('shell','input','keyevent','4')
+              time.sleep(.5)
           node('تسجيل الدخول')
           tap('English')
           node('Sign in')
           tap('Activate account')
           node('Activation or recovery token')
           tap('Back to sign in')
+          node('Sign in')
           tap('Forgot password?')
           node('Email address')
           tap('Back to sign in')
+          node('Sign in')
           tap('Reset password')
           node('New password')
           tap('Back to sign in')
+          node('Sign in')
           print('MATI_ANDROID_UI_BILINGUAL_FORMS_PASS',flush=True)
           fill('Email address','probe@example.test')
           fill('Password','ProbePass1234')

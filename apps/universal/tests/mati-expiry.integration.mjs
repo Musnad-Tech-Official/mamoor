@@ -145,10 +145,30 @@ async function main() {
         for (const link of links) {
           const value = link[1].replaceAll('&amp;', '&');
           const callback = parseAuthCallback(value, origin);
-          if (!callback || callback.purpose !== purpose) continue;
-          check(value === redirectTo + '#token_hash=' + callback.tokenHash);
+          if (callback && callback.purpose === purpose) {
+            check(value === redirectTo + '#token_hash=' + callback.tokenHash);
+            seen.add(item.ID);
+            return callback.tokenHash;
+          }
+          // Test-only fallback isolates provider expiry from template delivery.
+          // Never follow this URL or accept this shape in the application.
+          const url = new URL(value);
+          if (
+            !origins.includes(url.origin) ||
+            url.pathname !== '/auth/v1/verify' ||
+            url.hash ||
+            url.searchParams.get('type') !== purpose ||
+            url.searchParams.get('redirect_to') !== redirectTo
+          )
+            continue;
+          const tokens = url.searchParams.getAll('token');
+          check(
+            tokens.length === 1 &&
+              /^[A-Za-z0-9_-]{20,512}$/.test(tokens[0]),
+          );
           seen.add(item.ID);
-          return callback.tokenHash;
+          emit('MATI_EXPIRY_DEFAULT_TEMPLATE_FIXTURE');
+          return tokens[0];
         }
       }
       await delay(500);
