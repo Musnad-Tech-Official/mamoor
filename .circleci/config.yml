@@ -1,0 +1,24 @@
+# Isolated infrastructure qualification; not a product or native test.
+version: 2.1
+jobs:
+  checkout-smoke:
+    docker:
+      - image: cimg/base:2025.01
+    resource_class: small
+    steps:
+      - checkout
+      - run:
+          name: Verify repository revision and manifest
+          command: |
+            git rev-parse HEAD
+            test -f package.json
+            echo 'TEST-ENV-001 CHECKOUT PASS'
+workflows:
+  infrastructure-smoke:
+    jobs:
+      - checkout-smoke:
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
