@@ -52,5 +52,8 @@ test('history must be scrubbed before the callback token can be returned', () =>
     }),
     null,
   );
-  assert.equal(takeBrowserAuthCallback(origin, origin, () => assert.fail()), null);
+  assert.equal(
+    takeBrowserAuthCallback(origin, origin, () => assert.fail()),
+    null,
+  );
 });

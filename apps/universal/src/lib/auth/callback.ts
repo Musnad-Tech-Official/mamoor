@@ -28,7 +28,11 @@ export function parseAuthCallback(
           ? 'recovery'
           : null;
     const token = /^#token_hash=([A-Za-z0-9_-]{20,512})$/.exec(url.hash);
-    if (!purpose || !token || value !== expectedOrigin + url.pathname + url.hash)
+    if (
+      !purpose ||
+      !token ||
+      value !== expectedOrigin + url.pathname + url.hash
+    )
       return null;
     return Object.freeze({ purpose, tokenHash: token[1] });
   } catch {

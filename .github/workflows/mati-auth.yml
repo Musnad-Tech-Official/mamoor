@@ -364,7 +364,18 @@ jobs:
             cp apps/universal/src/app/index.tsx "$RUNNER_TEMP/mati-original-entry.tsx"
             cp apps/universal/tests/auth-ui-probe.tsx.txt apps/universal/src/app/index.tsx
             unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-            EXPO_NO_DOTENV=1 pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/mati-ui-export" >"$RUNNER_TEMP/mati-ui-export.log" 2>&1
+            export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+            test "$(pnpm --version)" = 11.29.0
+            echo MATI_BROWSER_PNPM_PASS
+            test -x apps/universal/node_modules/.bin/expo
+            echo MATI_BROWSER_EXPO_BINARY_PASS
+            if ! EXPO_NO_DOTENV=1 pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/mati-ui-export" >"$RUNNER_TEMP/mati-ui-export.log" 2>&1; then
+              echo MATI_BROWSER_EXPORT_FAILED
+              if grep -Eqi 'command not found|not found: expo|ENOENT' "$RUNNER_TEMP/mati-ui-export.log"; then echo MATI_BROWSER_EXPORT_COMMAND_MISSING; fi
+              if grep -Eqi 'Unable to resolve|Cannot find module' "$RUNNER_TEMP/mati-ui-export.log"; then echo MATI_BROWSER_EXPORT_MODULE_MISSING; fi
+              if grep -Eqi 'SyntaxError|TransformError' "$RUNNER_TEMP/mati-ui-export.log"; then echo MATI_BROWSER_EXPORT_TRANSFORM_ERROR; fi
+              exit 1
+            fi
             cp "$RUNNER_TEMP/mati-original-entry.tsx" apps/universal/src/app/index.tsx
             rm "$RUNNER_TEMP/mati-original-entry.tsx"
             git diff --exit-code -- apps/universal/src/app/index.tsx pnpm-lock.yaml

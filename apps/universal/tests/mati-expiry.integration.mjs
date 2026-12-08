@@ -136,7 +136,9 @@ async function main() {
           continue;
         check(/^[A-Za-z0-9_-]{8,128}$/.test(item.ID));
         const message = await mail('/api/v1/message/' + item.ID);
-        check(message.To?.some((recipient) => recipient.Address === recipientEmail));
+        check(
+          message.To?.some((recipient) => recipient.Address === recipientEmail),
+        );
         const html = message.HTML ?? '';
         check(typeof html === 'string' && html.length < 65536);
         const links = [...html.matchAll(/href=["']([^"']+)["']/gi)];
@@ -172,30 +174,61 @@ async function main() {
     check(!created.error && created.data.user?.email === recoveryEmail);
     owned.set(recoveryEmail, created.data.user.id);
     check(counts() === '2,0');
-    check((await actions.requestRecovery(recoveryEmail)).kind === 'request-accepted');
+    check(
+      (await actions.requestRecovery(recoveryEmail)).kind ===
+        'request-accepted',
+    );
     const invitation = await tokenFor('invite', origin + '/auth/activate');
-    const recovery = await tokenFor('recovery', origin + '/auth/recovery', recoveryEmail);
+    const recovery = await tokenFor(
+      'recovery',
+      origin + '/auth/recovery',
+      recoveryEmail,
+    );
     emit('MATI_EXPIRY_MAIL_CAPTURE_PASS');
     // The disposable provider is configured with a 60-second OTP expiry.
     // Wait from the later captured message, without altering provider timestamps.
     const captured = Date.now();
     await delay(62000);
     check(Date.now() - captured >= 61000 && counts() === '2,0');
-    for (const [purpose, tokenHash] of [['invite', invitation], ['recovery', recovery]]) {
-      const reply = await actions.consume({ purpose, tokenHash, password: changed });
+    for (const [purpose, tokenHash] of [
+      ['invite', invitation],
+      ['recovery', recovery],
+    ]) {
+      const reply = await actions.consume({
+        purpose,
+        tokenHash,
+        password: changed,
+      });
       check(reply.kind === 'blocked' && counts() === '2,0');
       const client = make();
-      const result = await client.auth.verifyOtp({ type: purpose, token_hash: tokenHash });
+      const result = await client.auth.verifyOtp({
+        type: purpose,
+        token_hash: tokenHash,
+      });
       if (result.data?.session) await client.auth.signOut({ scope: 'global' });
-      check(!!result.error && result.error.code === 'otp_expired' && counts() === '2,0');
-      emit(purpose === 'invite' ? 'MATI_INVITE_NATURAL_EXPIRY_PASS' : 'MATI_RECOVERY_NATURAL_EXPIRY_PASS');
+      check(
+        !!result.error &&
+          result.error.code === 'otp_expired' &&
+          counts() === '2,0',
+      );
+      emit(
+        purpose === 'invite'
+          ? 'MATI_INVITE_NATURAL_EXPIRY_PASS'
+          : 'MATI_RECOVERY_NATURAL_EXPIRY_PASS',
+      );
     }
     const old = make();
-    const signed = await old.auth.signInWithPassword({ email: recoveryEmail, password });
+    const signed = await old.auth.signInWithPassword({
+      email: recoveryEmail,
+      password,
+    });
     check(!signed.error && signed.data.user?.id === owned.get(recoveryEmail));
     check(!(await old.auth.signOut({ scope: 'global' })).error);
     check(counts() === '2,0');
-    const wrong = await make().auth.signInWithPassword({ email: recoveryEmail, password: changed });
+    const wrong = await make().auth.signInWithPassword({
+      email: recoveryEmail,
+      password: changed,
+    });
     check(!!wrong.error && counts() === '2,0');
     emit('MATI_EXPIRED_RECOVERY_PASSWORD_UNCHANGED_PASS');
     success = true;
