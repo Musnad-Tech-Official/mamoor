@@ -1,0 +1,257 @@
+# Candidate flow: only for the disposable synthetic AuthScreen fixture.
+# APP_ID must identify the isolated fixture installed on a disposable device.
+# Not connected to CI; runtime validation and external teardown remain required.
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: true
+
+# Arabic default and bilingual navigation
+- assertVisible:
+    id: auth-heading
+    text: '^تسجيل الدخول$'
+- assertVisible:
+    id: auth-email
+- assertVisible:
+    id: auth-password
+- assertVisible:
+    id: auth-submit
+- assertNotVisible:
+    id: auth-verified
+- tapOn:
+    id: auth-activate
+- assertVisible:
+    id: auth-heading
+    text: '^تفعيل الحساب$'
+- assertVisible:
+    id: auth-token
+- assertVisible:
+    id: auth-new-password
+- tapOn:
+    id: auth-back
+- assertVisible:
+    id: auth-heading
+    text: '^تسجيل الدخول$'
+- tapOn:
+    id: auth-forgot
+- assertVisible:
+    id: auth-heading
+    text: '^نسيت كلمة المرور؟$'
+- assertVisible:
+    id: auth-email
+- tapOn:
+    id: auth-back
+- assertVisible:
+    id: auth-heading
+    text: '^تسجيل الدخول$'
+- tapOn:
+    id: auth-reset
+- assertVisible:
+    id: auth-heading
+    text: '^إعادة تعيين كلمة المرور$'
+- assertVisible:
+    id: auth-token
+- assertVisible:
+    id: auth-new-password
+- tapOn:
+    id: auth-back
+- assertVisible:
+    id: auth-heading
+    text: '^تسجيل الدخول$'
+- tapOn:
+    id: auth-language
+- assertVisible:
+    id: auth-heading
+    text: '^Sign in$'
+- assertVisible:
+    id: auth-email
+- assertVisible:
+    id: auth-password
+- assertVisible:
+    id: auth-submit
+- assertNotVisible:
+    id: auth-verified
+- tapOn:
+    id: auth-language
+- assertVisible:
+    id: auth-heading
+    text: '^تسجيل الدخول$'
+- tapOn:
+    id: auth-language
+- assertVisible:
+    id: auth-heading
+    text: '^Sign in$'
+- assertVisible:
+    id: auth-email
+- assertVisible:
+    id: auth-password
+- assertVisible:
+    id: auth-submit
+- assertNotVisible:
+    id: auth-verified
+- tapOn:
+    id: auth-activate
+- assertVisible:
+    id: auth-heading
+    text: '^Activate account$'
+- assertVisible:
+    id: auth-token
+- assertVisible:
+    id: auth-new-password
+- tapOn:
+    id: auth-back
+- assertVisible:
+    id: auth-heading
+    text: '^Sign in$'
+- tapOn:
+    id: auth-reset
+- assertVisible:
+    id: auth-heading
+    text: '^Reset password$'
+- assertVisible:
+    id: auth-token
+- assertVisible:
+    id: auth-new-password
+- tapOn:
+    id: auth-back
+- assertVisible:
+    id: auth-heading
+    text: '^Sign in$'
+
+# Generic recovery response
+- tapOn:
+    id: auth-forgot
+- assertVisible:
+    id: auth-heading
+    text: '^Forgot password\?$'
+- tapOn:
+    id: auth-email
+- inputText: 'probe@example.test'
+- hideKeyboard
+- tapOn:
+    id: auth-submit
+- assertVisible:
+    id: auth-message
+    text: '^If the account is eligible, recovery instructions will be sent\.$'
+- tapOn:
+    id: auth-back
+- assertVisible:
+    id: auth-heading
+    text: '^Sign in$'
+
+# Invalid then valid login; successful retry requires cleared password
+- tapOn:
+    id: auth-email
+- eraseText: 64
+- inputText: 'probe@example.test'
+- tapOn:
+    id: auth-password
+- inputText: 'WrongProbePass1234'
+- hideKeyboard
+- tapOn:
+    id: auth-submit
+- assertVisible:
+    id: auth-message
+    text: '^Could not complete the operation\. Check your details and try again\.$'
+- assertNotVisible:
+    id: auth-verified
+- tapOn:
+    id: auth-password
+- inputText: 'ProbePass1234'
+- hideKeyboard
+- tapOn:
+    id: auth-submit
+- assertVisible:
+    id: auth-verified
+    text: '^Identity verified$'
+- assertVisible:
+    id: auth-no-access
+    text: '^Verified identity does not grant access to mosque data\.$'
+- assertNotVisible:
+    id: auth-password
+
+# MFA enrollment, rejection, success and setup material removal
+- tapOn:
+    id: auth-mfa
+- assertVisible:
+    id: auth-heading
+    text: '^Multi-factor verification$'
+- tapOn:
+    id: auth-factors
+- assertVisible:
+    id: auth-enroll
+- tapOn:
+    id: auth-enroll
+- assertVisible:
+    id: auth-setup
+- assertVisible:
+    id: auth-setup-key
+- tapOn:
+    id: auth-code
+- inputText: '000000'
+- hideKeyboard
+- tapOn:
+    id: auth-submit
+- assertVisible:
+    id: auth-message
+    text: '^Could not complete the operation\. Check your details and try again\.$'
+- assertVisible:
+    id: auth-setup-key
+- tapOn:
+    id: auth-code
+- inputText: '123456'
+- hideKeyboard
+- tapOn:
+    id: auth-submit
+- assertVisible:
+    id: auth-message
+    text: '^Verified\. Access still requires authorized permissions\.$'
+- assertNotVisible:
+    id: auth-setup-key
+- assertNotVisible:
+    id: auth-code
+
+# Resume without restarting the app
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- assertVisible:
+    id: auth-verified
+    text: '^Identity verified$'
+- assertVisible:
+    id: auth-no-access
+    text: '^Verified identity does not grant access to mosque data\.$'
+- assertNotVisible:
+    id: auth-setup-key
+
+# Logout and signed-out resume
+- tapOn:
+    id: auth-logout
+- assertVisible:
+    id: auth-heading
+    text: '^Sign in$'
+- assertVisible:
+    id: auth-email
+- assertVisible:
+    id: auth-password
+- assertVisible:
+    id: auth-submit
+- assertNotVisible:
+    id: auth-verified
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- assertVisible:
+    id: auth-heading
+    text: '^Sign in$'
+- assertVisible:
+    id: auth-email
+- assertVisible:
+    id: auth-password
+- assertVisible:
+    id: auth-submit
+- assertNotVisible:
+    id: auth-verified
+- assertNotVisible:
+    id: auth-setup-key
+- stopApp
