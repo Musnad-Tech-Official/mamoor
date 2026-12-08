@@ -313,9 +313,15 @@ export function AuthScreen({
     void life.current?.signOut();
   }
 
-  function action(label: string, onPress: () => void, disabled = false) {
+  function action(
+    testID: string,
+    label: string,
+    onPress: () => void,
+    disabled = false,
+  ) {
     return (
       <Pressable
+        testID={testID}
         accessibilityRole="button"
         accessibilityState={{ disabled }}
         disabled={disabled}
@@ -341,6 +347,7 @@ export function AuthScreen({
   }
 
   function field(
+    testID: string,
     label: string,
     value: string,
     onChangeText: (value: string) => void,
@@ -353,6 +360,7 @@ export function AuthScreen({
           {label}
         </Text>
         <TextInput
+          testID={testID}
           accessibilityLabel={label}
           value={value}
           onChangeText={onChangeText}
@@ -388,6 +396,7 @@ export function AuthScreen({
       >
         <View style={[styles.panel, { backgroundColor: colors.surface }]}>
           <Pressable
+            testID="auth-language"
             accessibilityRole="button"
             onPress={() => setLanguage(language === 'ar' ? 'en' : 'ar')}
           >
@@ -418,45 +427,59 @@ export function AuthScreen({
           {state.kind === 'blocked' && (
             <>
               <Text
+                testID="auth-blocked"
                 accessibilityLiveRegion="polite"
                 style={{ color: colors.text }}
               >
                 {text.blocked}
               </Text>
-              {action(text.recheck, () => {
+              {action('auth-recheck', text.recheck, () => {
                 if (active.current) void life.current?.foreground();
               })}
-              {action(text.logout, logout)}
+              {action('auth-logout', text.logout, logout)}
             </>
           )}
           {verified && mode !== 'mfa' && (
             <>
-              <Text style={[styles.heading, { color: colors.text }]}>
+              <Text
+                testID="auth-verified"
+                style={[styles.heading, { color: colors.text }]}
+              >
                 {text.verified}
               </Text>
-              <Text style={[styles.body, { color: colors.secondaryText }]}>
+              <Text
+                testID="auth-no-access"
+                style={[styles.body, { color: colors.secondaryText }]}
+              >
                 {text.noAccess}
               </Text>
-              {action(text.mfa, () => navigate('mfa'), !actions)}
-              {action(text.logout, logout)}
+              {action('auth-mfa', text.mfa, () => navigate('mfa'), !actions)}
+              {action('auth-logout', text.logout, logout)}
             </>
           )}
           {form && (
             <>
               <Text
+                testID="auth-heading"
                 accessibilityRole="header"
                 style={[styles.title, { color: colors.text, textAlign: align }]}
               >
                 {text[mode]}
               </Text>
               {(mode === 'login' || mode === 'forgot') &&
-                field(text.email, email, setEmail)}
+                field('auth-email', text.email, email, setEmail)}
               {mode === 'login' &&
-                field(text.password, password, setPassword, true)}
+                field('auth-password', text.password, password, setPassword, true)}
               {(mode === 'activate' || mode === 'reset') && (
                 <>
-                  {field(text.token, token, setToken, true)}
-                  {field(text.newPassword, password, setPassword, true)}
+                  {field('auth-token', text.token, token, setToken, true)}
+                  {field(
+                    'auth-new-password',
+                    text.newPassword,
+                    password,
+                    setPassword,
+                    true,
+                  )}
                 </>
               )}
               {mode === 'mfa' && (
@@ -464,6 +487,7 @@ export function AuthScreen({
                   {!mfaStatus &&
                     !enrollment &&
                     action(
+                      'auth-factors',
                       text.factors,
                       () => void loadMfa(),
                       busy || !actions,
@@ -473,6 +497,7 @@ export function AuthScreen({
                     mfaStatus.factorIds.map((id, index) => (
                       <View key={id}>
                         {action(
+                          `auth-factor-${index + 1}`,
                           text.factor +
                             ' ' +
                             (index + 1) +
@@ -487,6 +512,7 @@ export function AuthScreen({
                     mfaStatus.factorIds.length === 0 &&
                     mfaStatus.nextLevel === 'aal1' &&
                     action(
+                      'auth-enroll',
                       text.enroll,
                       () => void loadMfa(true),
                       busy || !actions,
@@ -494,6 +520,7 @@ export function AuthScreen({
                   {enrollment && (
                     <>
                       <Text
+                        testID="auth-setup"
                         style={[
                           styles.body,
                           { color: colors.text, textAlign: align },
@@ -502,6 +529,7 @@ export function AuthScreen({
                         {text.setup}
                       </Text>
                       <Text
+                        testID="auth-setup-key"
                         selectable
                         style={[
                           styles.body,
@@ -513,10 +541,11 @@ export function AuthScreen({
                     </>
                   )}
                   {factorId !== '' &&
-                    field(text.code, code, setCode, true, true)}
+                    field('auth-code', text.code, code, setCode, true, true)}
                 </>
               )}
               {action(
+                'auth-submit',
                 mode === 'login' ? text.login : text.submit,
                 () => void submit(),
                 busy ||
@@ -525,17 +554,33 @@ export function AuthScreen({
               )}
               {mode === 'login' ? (
                 <>
-                  {action(text.forgot, () => navigate('forgot'), !actions)}
-                  {action(text.activate, () => navigate('activate'), !actions)}
-                  {action(text.reset, () => navigate('reset'), !actions)}
+                  {action(
+                    'auth-forgot',
+                    text.forgot,
+                    () => navigate('forgot'),
+                    !actions,
+                  )}
+                  {action(
+                    'auth-activate',
+                    text.activate,
+                    () => navigate('activate'),
+                    !actions,
+                  )}
+                  {action(
+                    'auth-reset',
+                    text.reset,
+                    () => navigate('reset'),
+                    !actions,
+                  )}
                 </>
               ) : (
-                action(text.back, () => navigate('login'), busy)
+                action('auth-back', text.back, () => navigate('login'), busy)
               )}
             </>
           )}
           {message && (
             <Text
+              testID="auth-message"
               accessibilityLiveRegion="polite"
               style={[styles.body, { color: colors.text, textAlign: align }]}
             >
