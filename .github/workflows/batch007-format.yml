@@ -28,7 +28,7 @@ jobs:
       - name: Format public candidate source
         run: |
           set -euo pipefail
-          for file in apps/universal/src/lib/auth/callback.ts apps/universal/tests/callback.test.mjs apps/universal/tests/mati-account.integration.mjs apps/universal/tests/mati-web-actions.integration.mjs apps/universal/tests/mati-native-actions.integration.mjs packages/auth-bff/email/invite.html packages/auth-bff/email/recovery.html; do
+          for file in apps/universal/src/lib/auth/callback.ts apps/universal/tests/callback.test.mjs apps/universal/tests/mati-account.integration.mjs apps/universal/tests/mati-web-actions.integration.mjs apps/universal/tests/mati-native-actions.integration.mjs packages/auth-bff/email/invite.html packages/auth-bff/email/recovery.html apps/universal/tests/mati-expiry.integration.mjs; do
             echo "FORMAT_BEGIN:$file"
             pnpm exec prettier "$file"
             echo "FORMAT_END:$file"

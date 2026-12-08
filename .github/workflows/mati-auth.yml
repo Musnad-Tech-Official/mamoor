@@ -339,6 +339,7 @@ jobs:
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-web-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-native-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node --experimental-strip-types apps/universal/tests/mati-expiry.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           if test "$extra_result" = 0; then
             browser=""
             for candidate in "${CHROME_BIN:-}" "$(command -v google-chrome || true)" "$(command -v chromium || true)" "$(command -v chromium-browser || true)" /opt/google/chrome/chrome /usr/local/share/chromium/chrome; do
