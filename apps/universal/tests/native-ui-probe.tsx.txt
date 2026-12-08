@@ -1,0 +1,56 @@
+// Disposable device UI fixture. Never attach this to an application release.
+import { AuthScreen } from '../components/auth/AuthScreen';
+import { createIdentityController } from '../lib/auth/controller';
+import type { AuthScreenActions } from '../lib/auth/actions';
+
+const userId = '11111111-1111-4111-8111-111111111111';
+const factorId = '22222222-2222-4222-8222-222222222222';
+let signedIn = false;
+let enrolled = false;
+let elevated = false;
+const identity = createIdentityController({
+  async signIn(email, password) {
+    signedIn = email === 'probe@example.test' && password === 'ProbePass1234';
+    return signedIn ? { kind: 'verified', userId } : { kind: 'signed-out' };
+  },
+  async restore() {
+    return signedIn ? { kind: 'verified', userId } : { kind: 'signed-out' };
+  },
+  async signOut() {
+    signedIn = false;
+    elevated = false;
+    return true;
+  },
+});
+const actions: AuthScreenActions = {
+  async requestRecovery() {
+    return !signedIn;
+  },
+  async activate() {
+    return false;
+  },
+  async resetPassword() {
+    return false;
+  },
+  async inspectMfa() {
+    if (!signedIn) return null;
+    return {
+      level: elevated ? 'aal2' : 'aal1',
+      nextLevel: elevated ? 'aal2' : 'aal1',
+      factorIds: elevated ? [factorId] : [],
+    };
+  },
+  async enrollMfa() {
+    if (!signedIn || enrolled) return null;
+    enrolled = true;
+    return { factorId, secret: 'A'.repeat(32) };
+  },
+  async verifyMfa(factor, code) {
+    elevated = signedIn && enrolled && factor === factorId && code === '123456';
+    return elevated;
+  },
+};
+
+export default function NativeUiProbe() {
+  return <AuthScreen identity={identity} actions={actions} />;
+}
