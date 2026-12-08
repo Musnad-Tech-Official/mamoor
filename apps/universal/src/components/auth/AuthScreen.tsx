@@ -16,6 +16,7 @@ import type {
   IdentityState,
 } from '../../lib/auth/controller';
 import { createIdentityLifecycle } from '../../lib/auth/lifecycle';
+import type { AuthCallback } from '../../lib/auth/callback';
 import type {
   AuthScreenActions,
   MfaStatus,
@@ -99,18 +100,26 @@ type Message =
 export function AuthScreen({
   identity,
   actions,
+  initialCallback,
 }: {
   identity: Identity;
   actions?: AuthScreenActions;
+  initialCallback?: AuthCallback | null;
 }) {
   const { colors } = useTheme();
   const fontStatus = useFontStatus();
   const [language, setLanguage] = useState<'ar' | 'en'>('ar');
   const [state, setState] = useState<IdentityState>({ kind: 'blocked' });
-  const [mode, setMode] = useState<Mode>('login');
+  const [mode, setMode] = useState<Mode>(
+    initialCallback?.purpose === 'invite'
+      ? 'activate'
+      : initialCallback?.purpose === 'recovery'
+        ? 'reset'
+        : 'login',
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [token, setToken] = useState('');
+  const [token, setToken] = useState(initialCallback?.tokenHash ?? '');
   const [code, setCode] = useState('');
   const [mfaStatus, setMfaStatus] = useState<MfaStatus | null>(null);
   const [enrollment, setEnrollment] = useState<MfaEnrollment | null>(null);
@@ -149,6 +158,8 @@ export function AuthScreen({
       setState(next);
       if (next.kind === 'signed-out')
         setMode((previous) => (previous === 'mfa' ? 'login' : previous));
+      if (next.kind === 'identity-verified') setToken('');
+      if (next.kind === 'blocked') invalidate();
     });
     life.current = lifecycle;
     const changed = (next: string) => {
@@ -265,9 +276,9 @@ export function AuthScreen({
         returnToLogin = ok;
       } else {
         const ok = await lifecycle.runTask('identity-verified', async () => {
-          if (!(await actions.verifyMfa(entered.factorId, entered.code)))
-            return false;
-          return identity.restore();
+          const verified = await actions.verifyMfa(entered.factorId, entered.code);
+          const restored = await identity.restore();
+          return verified && restored;
         });
         result = ok ? 'mfaSuccess' : 'generic';
         if (

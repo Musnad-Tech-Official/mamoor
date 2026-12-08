@@ -57,3 +57,24 @@ test('history must be scrubbed before the callback token can be returned', () =>
     null,
   );
 });
+
+test('invalid callback secrets are scrubbed without becoming usable tokens', () => {
+  const seen = [];
+  assert.equal(
+    takeBrowserAuthCallback(
+      origin + '/auth/recovery#access_token=' + token,
+      origin,
+      (path) => seen.push(path),
+    ),
+    null,
+  );
+  assert.equal(
+    takeBrowserAuthCallback(
+      origin + '/auth/activate?token_hash=' + token,
+      origin,
+      (path) => seen.push(path),
+    ),
+    null,
+  );
+  assert.deepEqual(seen, ['/auth/recovery', '/auth/activate']);
+});

@@ -27,14 +27,14 @@ export function parseAuthCallback(
         : url.pathname === '/auth/recovery'
           ? 'recovery'
           : null;
-    const token = /^#token_hash=([A-Za-z0-9_-]{20,512})$/.exec(url.hash);
+    const token = /^#token_hash=([A-Za-z0-9_-]{20,512})$/.exec(url.hash)?.[1];
     if (
       !purpose ||
-      !token ||
+      typeof token !== 'string' ||
       value !== expectedOrigin + url.pathname + url.hash
     )
       return null;
-    return Object.freeze({ purpose, tokenHash: token[1] });
+    return Object.freeze({ purpose, tokenHash: token });
   } catch {
     return null;
   }
@@ -49,9 +49,20 @@ export function takeBrowserAuthCallback(
   replace: (cleanPath: string) => void,
 ): AuthCallback | null {
   const result = parseAuthCallback(value, expectedOrigin);
-  if (!result) return null;
   try {
-    replace(result.purpose === 'invite' ? '/auth/activate' : '/auth/recovery');
+    const origin = new URL(expectedOrigin);
+    const url = new URL(value);
+    if (
+      origin.protocol !== 'https:' ||
+      origin.origin !== expectedOrigin ||
+      url.origin !== expectedOrigin ||
+      url.username ||
+      url.password ||
+      !['/auth/activate', '/auth/recovery'].includes(url.pathname)
+    )
+      return null;
+    // Scrub invalid callback payloads too, including accidental provider JWTs.
+    if (url.search || url.hash) replace(url.pathname);
     return result;
   } catch {
     return null;
