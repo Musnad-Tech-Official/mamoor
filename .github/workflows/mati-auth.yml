@@ -307,4 +307,5 @@ jobs:
           timeout 150 node apps/universal/tests/mati-durable.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-web-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node --experimental-strip-types apps/universal/tests/mati-native-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           test "$extra_result" = 0
