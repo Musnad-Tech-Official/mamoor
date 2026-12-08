@@ -469,7 +469,13 @@ export function AuthScreen({
               {(mode === 'login' || mode === 'forgot') &&
                 field('auth-email', text.email, email, setEmail)}
               {mode === 'login' &&
-                field('auth-password', text.password, password, setPassword, true)}
+                field(
+                  'auth-password',
+                  text.password,
+                  password,
+                  setPassword,
+                  true,
+                )}
               {(mode === 'activate' || mode === 'reset') && (
                 <>
                   {field('auth-token', text.token, token, setToken, true)}
