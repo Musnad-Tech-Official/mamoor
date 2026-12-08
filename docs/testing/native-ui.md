@@ -1,6 +1,6 @@
 # Native UI qualification
 
-Status: candidate design; not runtime-qualified. Scope: TASK-036 presentation regression and reusable native CI. Existing GitHub Actions and MATI remain the primary build and integration checks. CircleCI is a supplementary runner; the test contract is independent of the CI provider. Neither this document nor the current connection-only pipeline activates tests or deploys an application.
+Status: selector implementation candidate; not runtime-qualified. Scope: TASK-036 presentation regression and reusable native CI. Existing GitHub Actions and MATI remain the primary build and integration checks. CircleCI is a supplementary runner; the test contract is independent of the CI provider. Neither this document nor the current connection-only pipeline activates tests or deploys an application.
 
 ## Boundaries
 
@@ -8,33 +8,33 @@ Run the actual React Native AuthScreen on a disposable Android emulator and iOS 
 
 ## Stable selector contract
 
-The current screen renders the same visible login label for the form heading and submit control. A first-text-match query is ambiguous. Introduce stable, locale-independent React Native test identifiers only after scoped implementation review. These names are proposed, not currently implemented. Keep accessibility labels independent; do not replace user-facing labels with test identifiers.
+The current screen renders the same visible login label for the form heading and submit control. A first-text-match query is ambiguous. Stable, locale-independent React Native test identifiers were added in the scoped presentation change. Device exposure and behavior remain unverified. Keep accessibility labels independent; do not replace user-facing labels with test identifiers.
 
-| Element | Proposed identifier |
-| --- | --- |
-| Language switch | `auth-language` |
-| Mode heading | `auth-heading` |
-| Email input | `auth-email` |
-| Password input | `auth-password` |
-| Activation/recovery token input | `auth-token` |
-| New password input | `auth-new-password` |
-| Verification code input | `auth-code` |
-| Mode-specific submit button | `auth-submit` |
-| Forgot password navigation | `auth-forgot` |
-| Activate account navigation | `auth-activate` |
-| Reset password navigation | `auth-reset` |
-| Back to login | `auth-back` |
-| Verified identity heading | `auth-verified` |
-| Identity-only disclaimer | `auth-no-access` |
-| MFA navigation | `auth-mfa` |
-| Factor inspection | `auth-factors` |
-| Enroll authenticator | `auth-enroll` |
-| Setup instructions | `auth-setup` |
-| Displayed setup key | `auth-setup-key` |
-| Operation feedback | `auth-message` |
-| Sign out | `auth-logout` |
-| Blocked state | `auth-blocked` |
-| Recheck session | `auth-recheck` |
+| Element                         | Identifier          |
+| ------------------------------- | ------------------- |
+| Language switch                 | `auth-language`     |
+| Mode heading                    | `auth-heading`      |
+| Email input                     | `auth-email`        |
+| Password input                  | `auth-password`     |
+| Activation/recovery token input | `auth-token`        |
+| New password input              | `auth-new-password` |
+| Verification code input         | `auth-code`         |
+| Mode-specific submit button     | `auth-submit`       |
+| Forgot password navigation      | `auth-forgot`       |
+| Activate account navigation     | `auth-activate`     |
+| Reset password navigation       | `auth-reset`        |
+| Back to login                   | `auth-back`         |
+| Verified identity heading       | `auth-verified`     |
+| Identity-only disclaimer        | `auth-no-access`    |
+| MFA navigation                  | `auth-mfa`          |
+| Factor inspection               | `auth-factors`      |
+| Enroll authenticator            | `auth-enroll`       |
+| Setup instructions              | `auth-setup`        |
+| Displayed setup key             | `auth-setup-key`    |
+| Operation feedback              | `auth-message`      |
+| Sign out                        | `auth-logout`       |
+| Blocked state                   | `auth-blocked`      |
+| Recheck session                 | `auth-recheck`      |
 
 Factor controls must use a stable local ordinal, never a provider identifier or token. Selectors must identify the actual interactive control, not a sibling text label. Assert localized visible strings separately from ID-based interactions. No coordinate-only or ambiguous text selection for input or submission.
 
@@ -42,19 +42,19 @@ Factor controls must use a stable local ordinal, never a provider identifier or 
 
 Each platform executes all scenarios on its own disposable instance. Use condition-based waits with a finite deadline and fail on missing or ambiguous controls. Synthetic UI evidence must be distinguished from real provider integration evidence.
 
-| Scenario | Required observation |
-| --- | --- |
-| Initial screen | Arabic default; signed-out login form; no protected content |
-| Language switch | English login title, and switch back to Arabic and again to English |
-| Activation | Activation heading, token and new password inputs; return to login |
-| Recovery | Forgot-password heading and email field; generic response after submission; return to login |
-| Reset | Reset heading, token and new password inputs; return to login |
-| Invalid login | Generic error, stays signed out; masked password cleared |
-| Valid login | Verified identity heading and explicit no-access disclaimer; no protected navigation |
-| MFA | Inspect factors; enroll synthetic authenticator; wrong code fails; correct code succeeds; setup material disappears |
-| Foreground | Background via home; resume without terminating process; restored identity visible; no stale setup material |
-| Logout | Signed-out login form; verified identity disappears; resume remains signed out |
-| Cleanup | Uninstall only fixture app; remove disposable device, generated native build, logs and temporary files; verify source and lockfile unchanged |
+| Scenario        | Required observation                                                                                                                         |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Initial screen  | Arabic default; signed-out login form; no protected content                                                                                  |
+| Language switch | English login title, and switch back to Arabic and again to English                                                                          |
+| Activation      | Activation heading, token and new password inputs; return to login                                                                           |
+| Recovery        | Forgot-password heading and email field; generic response after submission; return to login                                                  |
+| Reset           | Reset heading, token and new password inputs; return to login                                                                                |
+| Invalid login   | Generic error, stays signed out; masked password cleared                                                                                     |
+| Valid login     | Verified identity heading and explicit no-access disclaimer; no protected navigation                                                         |
+| MFA             | Inspect factors; enroll synthetic authenticator; wrong code fails; correct code succeeds; setup material disappears                          |
+| Foreground      | Background via home; resume without terminating process; restored identity visible; no stale setup material                                  |
+| Logout          | Signed-out login form; verified identity disappears; resume remains signed out                                                               |
+| Cleanup         | Uninstall only fixture app; remove disposable device, generated native build, logs and temporary files; verify source and lockfile unchanged |
 
 For MFA use only the fixed synthetic values defined by the fixture. A UI fixture that returns false for activation/reset is not evidence of a successful provider-side password update; MATI supplies the actual provider coverage. Do not weaken expectations to make a failed run pass.
 
