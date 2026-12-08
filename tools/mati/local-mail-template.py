@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 from urllib.parse import urlencode, urlsplit
 
 NAME = "supabase_auth_mati"
@@ -83,7 +84,25 @@ def engine(method, path, value=None, expected=(200,)):
 def prepare(root, temp):
     files = contents(root)
     check(temp.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve())
-    check(os.environ.get("CI") == "true")
+    check(
+        os.environ.get("CI") == "true"
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_REPOSITORY") == "Musnad-Tech-Official/mamoor"
+        and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and Path.cwd().resolve() == (temp / "mati").resolve()
+        and root == (Path(os.environ["GITHUB_WORKSPACE"]) / "packages/auth-bff/email").resolve()
+    )
+    run_id = os.environ["GITHUB_RUN_ID"]
+    attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+    check(run_id.isdigit() and attempt.isdigit())
+    ownership = run_id + ":" + attempt
+    local_config = tomllib.loads(Path("supabase/config.toml").read_text())
+    check(
+        local_config["project_id"] == "mati"
+        and local_config["auth"]["enable_signup"] is False
+        and local_config["auth"]["site_url"] == "https://mamoor.test"
+        and local_config["auth"]["email"]["otp_expiry"] == 60
+    )
     old = inspect(NAME)
     check(old["Name"] == "/" + NAME and old["State"]["Running"])
     check(re.fullmatch(r"[0-9a-f]{64}", old["Id"]))
@@ -159,6 +178,7 @@ def prepare(root, temp):
         [
             "docker", "run", "--detach", "--pull=never", "--name", SERVER,
             "--network", NETWORK, "--read-only", "--cap-drop", "ALL",
+            "--label", "org.mamoor.mati.run=" + ownership,
             "--security-opt", "no-new-privileges", "--user", "65534:65534",
             "--entrypoint", "node", studio["Image"], "-e", script,
         ],
@@ -171,6 +191,7 @@ def prepare(root, temp):
         and server["Name"] == "/" + SERVER
         and server["Image"] == studio["Image"]
         and server["State"]["Running"]
+        and server["Config"]["Labels"]["org.mamoor.mati.run"] == ownership
         and set(server["NetworkSettings"]["Networks"]) == {NETWORK}
         and not server["HostConfig"].get("Privileged")
         and not server["HostConfig"].get("PortBindings")
@@ -255,6 +276,12 @@ def prepare(root, temp):
         and set(current["NetworkSettings"]["Networks"]) == {NETWORK}
         and dict(item.split("=", 1) for item in current["Config"]["Env"]) == {**env, **replacements}
     )
+    for field in (
+        "Privileged", "Binds", "PortBindings", "CapAdd", "CapDrop",
+        "SecurityOpt", "NetworkMode", "ReadonlyRootfs", "Devices",
+        "DeviceRequests", "PidMode", "IpcMode", "UsernsMode", "CgroupnsMode",
+    ):
+        check(current["HostConfig"].get(field) == host_config.get(field))
     emit("MATI_TEMPLATE_LOCAL_AUTH_RECREATE_PASS")
 
 

@@ -82,7 +82,8 @@ jobs:
             trap - EXIT
             cd "$dir"
             if docker ps -a --format '{{.Names}}' | grep -Fxq mati_template_server_mati; then
-              if docker rm -f mati_template_server_mati >/dev/null && ! docker ps -a --format '{{.Names}}' | grep -Fxq mati_template_server_mati; then
+              template_owner="$(docker inspect --format '{{ index .Config.Labels "org.mamoor.mati.run" }}' mati_template_server_mati)"
+              if test "$template_owner" = "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" && docker rm -f mati_template_server_mati >/dev/null && ! docker ps -a --format '{{.Names}}' | grep -Fxq mati_template_server_mati; then
                 echo MATI_TEMPLATE_SERVER_CLEANUP_PASS
               else
                 echo MATI_TEMPLATE_SERVER_CLEANUP_FAILED
