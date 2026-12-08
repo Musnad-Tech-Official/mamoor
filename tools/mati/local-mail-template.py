@@ -1,6 +1,5 @@
 """Runner-only template serving; never use against a non-MATI Docker stack."""
 import http.client
-import http.server
 import ipaddress
 import json
 import os
@@ -13,6 +12,8 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 NAME = "supabase_auth_mati"
+SERVER = "mati_template_server_mati"
+STUDIO = "supabase_studio_mati"
 NETWORK = "supabase_network_mati"
 PORT = 18765
 FILES = {"INVITE": "invite.html", "RECOVERY": "recovery.html"}
@@ -42,32 +43,6 @@ def contents(root):
         check(0 < len(data) <= 4096 and b"{{ .TokenHash }}" in data)
         result["/" + filename] = data
     return result
-
-
-def serve(address, subnet, root):
-    network = ipaddress.IPv4Network(subnet)
-    files = contents(root)
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def do_GET(self):
-            try:
-                allowed = ipaddress.IPv4Address(self.client_address[0]) in network
-                data = files.get(self.path) if allowed else None
-                self.send_response(200 if data is not None else 404)
-                if data is not None:
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                if data is not None:
-                    self.wfile.write(data)
-            except (OSError, ValueError):
-                pass
-
-    with http.server.ThreadingHTTPServer((address, PORT), Handler) as server:
-        server.serve_forever()
 
 
 def read_local(host, port, path, authority):
@@ -157,34 +132,78 @@ def prepare(root, temp):
         except Exception:
             emit("MATI_TEMPLATE_ORIGINAL_" + flow + "_UNAVAILABLE")
 
-    pidfile = temp / "mati-template-server.pid"
-    check(not pidfile.exists())
-    process = subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), "serve", str(gateway), str(subnet), str(root)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+    studio = inspect(STUDIO)
+    check(
+        studio["Name"] == "/" + STUDIO
+        and studio["State"]["Running"]
+        and NETWORK in studio["NetworkSettings"]["Networks"]
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", studio["Image"])
     )
-    pidfile.write_text(str(process.pid), encoding="ascii")
-    for attempt in range(30):
-        check(process.poll() is None)
-        try:
-            ready = all(
-                read_local(str(gateway), PORT, path, str(gateway)) == (200, data)
-                for path, data in files.items()
-            )
-        except OSError:
-            ready = False
-        if ready:
+    names = subprocess.check_output(
+        ["docker", "ps", "-a", "--format", "{{.Names}}"], timeout=10
+    ).decode().splitlines()
+    check(SERVER not in names)
+    public_files = {path: data.decode("utf-8") for path, data in files.items()}
+    script = (
+        "const http=require('node:http');"
+        "const files=Object.freeze(" + json.dumps(public_files) + ");"
+        "http.createServer((req,res)=>{"
+        "if(req.method!=='GET'||!Object.hasOwn(files,req.url)){"
+        "res.writeHead(404);res.end();return;}"
+        "const data=files[req.url];"
+        "res.writeHead(200,{'content-type':'text/html; charset=utf-8',"
+        "'content-length':Buffer.byteLength(data)});res.end(data);"
+        "}).listen(" + str(PORT) + ",'0.0.0.0');"
+    )
+    created_server = subprocess.check_output(
+        [
+            "docker", "run", "--detach", "--pull=never", "--name", SERVER,
+            "--network", NETWORK, "--read-only", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--user", "65534:65534",
+            "--entrypoint", "node", studio["Image"], "-e", script,
+        ],
+        stderr=subprocess.DEVNULL, timeout=30,
+    ).decode().strip()
+    check(re.fullmatch(r"[0-9a-f]{64}", created_server))
+    server = inspect(SERVER)
+    check(
+        server["Id"] == created_server
+        and server["Name"] == "/" + SERVER
+        and server["Image"] == studio["Image"]
+        and server["State"]["Running"]
+        and set(server["NetworkSettings"]["Networks"]) == {NETWORK}
+        and not server["HostConfig"].get("Privileged")
+        and not server["HostConfig"].get("PortBindings")
+        and not server["Mounts"]
+        and server["HostConfig"]["ReadonlyRootfs"]
+        and "ALL" in server["HostConfig"]["CapDrop"]
+    )
+    emit("MATI_TEMPLATE_PRIVATE_CONTAINER_PASS")
+
+    # Verify exact bytes from a separate peer on the same isolated network.
+    peer_probe = (
+        "const expected=" + json.dumps(public_files) + ";"
+        "(async()=>{for(const [path,body] of Object.entries(expected)){"
+        "const response=await fetch('http://" + SERVER + ":" + str(PORT) + "'+path,"
+        "{redirect:'error',signal:AbortSignal.timeout(3000)});"
+        "if(response.status!==200||await response.text()!==body)process.exit(1);"
+        "}process.stdout.write('ok');})().catch(()=>process.exit(1));"
+    )
+    for attempt in range(20):
+        result = subprocess.run(
+            ["docker", "exec", STUDIO, "node", "-e", peer_probe],
+            capture_output=True, timeout=10,
+        )
+        if result.returncode == 0 and result.stdout == b"ok":
             break
-        time.sleep(0.2)
+        time.sleep(0.5)
     else:
-        raise RuntimeError("Local template server unavailable")
+        raise RuntimeError("Local template peer unavailable")
     emit("MATI_TEMPLATE_PRIVATE_SERVER_CONTENT_PASS")
 
     replacements = {
-        "GOTRUE_MAILER_TEMPLATES_" + flow: "http://" + str(gateway) + ":" + str(PORT) + "/" + filename
+        "GOTRUE_MAILER_TEMPLATES_" + flow:
+            "http://" + SERVER + ":" + str(PORT) + "/" + filename
         for flow, filename in FILES.items()
     }
     updated = dict(config)
@@ -215,6 +234,7 @@ def prepare(root, temp):
     api = "/v" + version
     subprocess.run(["docker", "stop", old["Id"]], check=True, stdout=subprocess.DEVNULL, timeout=30)
     subprocess.run(["docker", "rm", old["Id"]], check=True, stdout=subprocess.DEVNULL, timeout=30)
+    emit("MATI_TEMPLATE_ORIGINAL_AUTH_RETIRED")
     created = engine(
         "POST",
         api + "/containers/create?" + urlencode({"name": NAME}),
@@ -222,6 +242,7 @@ def prepare(root, temp):
         expected=(201,),
     )
     check(re.fullmatch(r"[0-9a-f]{64}", created["Id"]))
+    emit("MATI_TEMPLATE_AUTH_CONTAINER_CREATED")
     subprocess.run(["docker", "start", created["Id"]], check=True, stdout=subprocess.DEVNULL, timeout=30)
     current = inspect(NAME)
     check(
@@ -238,9 +259,7 @@ def prepare(root, temp):
 
 
 def main():
-    if len(sys.argv) == 5 and sys.argv[1] == "serve":
-        serve(sys.argv[2], sys.argv[3], Path(sys.argv[4]))
-    elif len(sys.argv) == 4 and sys.argv[1] == "prepare":
+    if len(sys.argv) == 4 and sys.argv[1] == "prepare":
         prepare(Path(sys.argv[2]).resolve(), Path(sys.argv[3]))
     else:
         raise RuntimeError("Local MATI arguments")

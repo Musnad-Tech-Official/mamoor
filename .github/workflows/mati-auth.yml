@@ -81,33 +81,19 @@ jobs:
             result=$?
             trap - EXIT
             cd "$dir"
+            if docker ps -a --format '{{.Names}}' | grep -Fxq mati_template_server_mati; then
+              if docker rm -f mati_template_server_mati >/dev/null && ! docker ps -a --format '{{.Names}}' | grep -Fxq mati_template_server_mati; then
+                echo MATI_TEMPLATE_SERVER_CLEANUP_PASS
+              else
+                echo MATI_TEMPLATE_SERVER_CLEANUP_FAILED
+                result=1
+              fi
+            fi
             if supabase stop --no-backup >"$RUNNER_TEMP/mati-stop.log" 2>&1; then
               echo MATI_STACK_STOP_PASS
             else
               echo MATI_STACK_STOP_FAILED
               result=1
-            fi
-            if test -f "$RUNNER_TEMP/mati-template-server.pid"; then
-              template_pid="$(cat "$RUNNER_TEMP/mati-template-server.pid")"
-              if [[ "$template_pid" =~ ^[1-9][0-9]*$ ]] && test -r "/proc/$template_pid/cmdline" && tr '\0' '\n' <"/proc/$template_pid/cmdline" | grep -Fxq "$repo/tools/mati/local-mail-template.py"; then
-                kill "$template_pid" || result=1
-                for attempt in $(seq 1 20); do
-                  if ! test -r "/proc/$template_pid/cmdline" || ! tr '\0' '\n' <"/proc/$template_pid/cmdline" | grep -Fxq "$repo/tools/mati/local-mail-template.py"; then
-                    break
-                  fi
-                  sleep 0.2
-                done
-                if test -r "/proc/$template_pid/cmdline" && tr '\0' '\n' <"/proc/$template_pid/cmdline" | grep -Fxq "$repo/tools/mati/local-mail-template.py"; then
-                  echo MATI_TEMPLATE_SERVER_CLEANUP_FAILED
-                  result=1
-                else
-                  echo MATI_TEMPLATE_SERVER_CLEANUP_PASS
-                fi
-              else
-                echo MATI_TEMPLATE_SERVER_CLEANUP_UNCONFIRMED
-                result=1
-              fi
-              rm -f "$RUNNER_TEMP/mati-template-server.pid"
             fi
             if test -f "$RUNNER_TEMP/mati-original-entry.tsx"; then
               cp "$RUNNER_TEMP/mati-original-entry.tsx" "$repo/apps/universal/src/app/index.tsx"
