@@ -56,7 +56,7 @@ jobs:
             cd "$repo"
             cp "$RUNNER_TEMP/mati-ios-entry.tsx" apps/universal/src/app/index.tsx || result=1
             cp "$RUNNER_TEMP/mati-ios-app.json" apps/universal/app.json || result=1
-            rm -f "$RUNNER_TEMP/mati-ios-entry.tsx" "$RUNNER_TEMP/mati-ios-app.json" "$RUNNER_TEMP/mati-ios-test.log"
+            rm -f "$RUNNER_TEMP/mati-ios-entry.tsx" "$RUNNER_TEMP/mati-ios-app.json" "$RUNNER_TEMP/mati-ios-test.log" "$RUNNER_TEMP/mati-ios-settings.json" "$RUNNER_TEMP/mati-ios-settings.log"
             rm -rf apps/universal/ios "$RUNNER_TEMP/mati-ios-derived" "$RUNNER_TEMP/mati-ios-results.xcresult"
             git diff --exit-code -- apps/universal/src/app/index.tsx apps/universal/app.json pnpm-lock.yaml || result=1
             exit "$result"
@@ -190,6 +190,8 @@ jobs:
           target.add_dependency(app)
           target.build_configurations.each do |config|
             settings = config.build_settings
+            settings['PRODUCT_NAME'] = 'MamoorUIProbeTests'
+            settings['WRAPPER_EXTENSION'] = 'xctest'
             settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'org.mamoor.batch007.iosprobe.uitests'
             settings['GENERATE_INFOPLIST_FILE'] = 'YES'
             settings['SWIFT_VERSION'] = '5.0'
@@ -209,6 +211,18 @@ jobs:
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
           echo MATI_IOS_UI_SIMULATOR_READY
+          xcodebuild -workspace "$workspace" -scheme MamoorUIProbe -configuration Release -sdk iphonesimulator -destination "platform=iOS Simulator,id=$device" -showBuildSettings -json >"$RUNNER_TEMP/mati-ios-settings.json" 2>"$RUNNER_TEMP/mati-ios-settings.log"
+          python3 - "$RUNNER_TEMP/mati-ios-settings.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1]) as handle:
+              settings=json.load(handle)
+          tests=[x["buildSettings"] for x in settings if x.get("target")=="MamoorUIProbeTests"]
+          assert len(tests)==1
+          assert tests[0]["PRODUCT_NAME"]=="MamoorUIProbeTests"
+          assert tests[0]["FULL_PRODUCT_NAME"]=="MamoorUIProbeTests.xctest"
+          print("MATI_IOS_UI_BUILD_SETTINGS_PASS")
+          PY
+          rm -f "$RUNNER_TEMP/mati-ios-settings.json" "$RUNNER_TEMP/mati-ios-settings.log"
           code=0
           xcodebuild -workspace "$workspace" -scheme MamoorUIProbe -configuration Release -sdk iphonesimulator -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/mati-ios-derived" -resultBundlePath "$RUNNER_TEMP/mati-ios-results.xcresult" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test >"$RUNNER_TEMP/mati-ios-test.log" 2>&1 || code=$?
           grep -E 'MATI_IOS_UI_.*_PASS|Test Case .* (passed|failed)|\*\* TEST (SUCCEEDED|FAILED) \*\*' "$RUNNER_TEMP/mati-ios-test.log" || true
