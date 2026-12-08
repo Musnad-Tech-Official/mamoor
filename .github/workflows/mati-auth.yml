@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/mati-auth.yml'
       - 'apps/universal/src/lib/auth/**'
+      - 'apps/universal/src/components/auth/**'
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
@@ -18,6 +19,7 @@ on:
     paths:
       - '.github/workflows/mati-auth.yml'
       - 'apps/universal/src/lib/auth/**'
+      - 'apps/universal/src/components/auth/**'
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
@@ -83,6 +85,11 @@ jobs:
               echo MATI_STACK_STOP_FAILED
               result=1
             fi
+            if test -f "$RUNNER_TEMP/mati-original-entry.tsx"; then
+              cp "$RUNNER_TEMP/mati-original-entry.tsx" "$repo/apps/universal/src/app/index.tsx"
+              rm -f "$RUNNER_TEMP/mati-original-entry.tsx"
+            fi
+            rm -rf "$RUNNER_TEMP/mati-ui-export"
             rm -f "$repo/apps/universal/tests/.mati-auth-probe.mjs" "$RUNNER_TEMP/mati-status.json" "$RUNNER_TEMP/mati-start.log" "$RUNNER_TEMP/mati-stop.log" "$RUNNER_TEMP/mati-intentional-failure.log"
             if docker ps -a --format '{{.Names}}' | grep -E '^supabase_.*_mati$'; then
               echo MATI_STACK_CONTAINERS_REMAIN
@@ -308,4 +315,17 @@ jobs:
           timeout 150 node apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-web-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-native-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          if test "$extra_result" = 0; then
+            command -v google-chrome >/dev/null
+            git diff --exit-code -- apps/universal/src/app/index.tsx
+            cp apps/universal/src/app/index.tsx "$RUNNER_TEMP/mati-original-entry.tsx"
+            cp apps/universal/tests/auth-ui-probe.tsx.txt apps/universal/src/app/index.tsx
+            unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+            EXPO_NO_DOTENV=1 pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/mati-ui-export" >"$RUNNER_TEMP/mati-ui-export.log" 2>&1
+            cp "$RUNNER_TEMP/mati-original-entry.tsx" apps/universal/src/app/index.tsx
+            rm "$RUNNER_TEMP/mati-original-entry.tsx"
+            git diff --exit-code -- apps/universal/src/app/index.tsx pnpm-lock.yaml
+            echo MATI_BROWSER_EXPORT_PASS
+            timeout 240 node apps/universal/tests/mati-browser.integration.mjs "$RUNNER_TEMP/mati-status.json" "$RUNNER_TEMP/mati-ui-export" || extra_result=1
+          fi
           test "$extra_result" = 0
