@@ -144,6 +144,7 @@ async function main() {
     ).trim();
 
   const seen = new Set();
+  const diagnosed = new Set();
   const mail = async (path) => {
     const response = await fetch('http://127.0.0.1:54324' + path, {
       redirect: 'error',
@@ -170,6 +171,36 @@ async function main() {
         const links = [...html.matchAll(/href=["']([^"']+)["']/gi)];
         for (const link of links) {
           const value = link[1].replaceAll('&amp;', '&');
+          if (!diagnosed.has(item.ID)) {
+            diagnosed.add(item.ID);
+            const url = new URL(value);
+            emit(
+              message.Subject === 'Mamoor test invitation' ||
+                message.Subject === 'Mamoor test recovery'
+                ? 'MATI_MAIL_CUSTOM_SUBJECT'
+                : 'MATI_MAIL_OTHER_SUBJECT',
+            );
+            emit(
+              url.origin === origin
+                ? 'MATI_MAIL_EXPECTED_ORIGIN'
+                : origins.includes(url.origin)
+                  ? 'MATI_MAIL_PROVIDER_ORIGIN'
+                  : 'MATI_MAIL_OTHER_ORIGIN',
+            );
+            emit(
+              url.pathname === new URL(redirectTo).pathname
+                ? 'MATI_MAIL_EXPECTED_PATH'
+                : 'MATI_MAIL_OTHER_PATH',
+            );
+            emit(
+              url.hash.startsWith('#token_hash=')
+                ? 'MATI_MAIL_TOKEN_FRAGMENT'
+                : url.hash
+                  ? 'MATI_MAIL_OTHER_FRAGMENT'
+                  : 'MATI_MAIL_NO_FRAGMENT',
+            );
+            emit(url.search ? 'MATI_MAIL_HAS_QUERY' : 'MATI_MAIL_NO_QUERY');
+          }
           const callback = parseAuthCallback(value, origin);
           if (!callback || callback.purpose !== purpose) continue;
           check(value === redirectTo + '#token_hash=' + callback.tokenHash);

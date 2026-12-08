@@ -276,7 +276,10 @@ export function AuthScreen({
         returnToLogin = ok;
       } else {
         const ok = await lifecycle.runTask('identity-verified', async () => {
-          const verified = await actions.verifyMfa(entered.factorId, entered.code);
+          const verified = await actions.verifyMfa(
+            entered.factorId,
+            entered.code,
+          );
           const restored = await identity.restore();
           return verified && restored;
         });
