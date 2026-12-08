@@ -1,22 +1,126 @@
-# Isolated infrastructure qualification; not a product or native test.
+# TEST-ENV-001: generic report handoff qualification only.
+# No credentials, native tests, product mutations or publishing.
 version: 2.1
+
 jobs:
-  checkout-smoke:
+  verify-smoke:
+    parameters:
+      scenario:
+        type: enum
+        enum: ["pass", "expected-failure"]
     docker:
       - image: cimg/base:2025.01
     resource_class: small
+    environment:
+      SMOKE_SCENARIO: << parameters.scenario >>
+      EXPECTED_REVISION: << pipeline.git.revision >>
     steps:
       - checkout
       - run:
-          name: Verify repository revision and manifest
+          name: Capture bounded synthetic check result
           command: |
-            git rev-parse HEAD
-            test -f package.json
-            echo 'TEST-ENV-001 CHECKOUT PASS'
+            set -eu
+            umask 077
+            mkdir -p /tmp/mamoor-ci-report
+            revision="$(git rev-parse HEAD)"
+            stage=checkout
+            rc=0
+            if [ "$revision" != "$EXPECTED_REVISION" ]; then
+              stage=revision-mismatch
+              rc=1
+            elif [ ! -f package.json ]; then
+              stage=manifest-missing
+              rc=1
+            elif [ "$SMOKE_SCENARIO" = "expected-failure" ]; then
+              stage=synthetic-failure
+              rc=42
+            else
+              stage=manifest-present
+            fi
+            printf '%s\n' "$revision" "$SMOKE_SCENARIO" "$stage" "$rc" > "/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt"
+      - persist_to_workspace:
+          root: /tmp/mamoor-ci-report
+          paths:
+            - << parameters.scenario >>.txt
+      - run:
+          name: Preserve actual check exit code
+          command: |
+            set -eu
+            exit "$(sed -n '4p' "/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt")"
+
+  validate-report:
+    parameters:
+      scenario:
+        type: enum
+        enum: ["pass", "expected-failure"]
+    docker:
+      - image: cimg/base:2025.01
+    resource_class: small
+    environment:
+      SMOKE_SCENARIO: << parameters.scenario >>
+      EXPECTED_REVISION: << pipeline.git.revision >>
+    steps:
+      - attach_workspace:
+          at: /tmp/mamoor-ci-report
+      - run:
+          name: Verify report without checkout or credentials
+          command: |
+            set -eu
+            report="/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt"
+            test -f "$report"
+            test ! -L "$report"
+            test "$(wc -c < "$report")" -le 180
+            test "$(wc -l < "$report")" -eq 4
+            revision="$(sed -n '1p' "$report")"
+            scenario="$(sed -n '2p' "$report")"
+            stage="$(sed -n '3p' "$report")"
+            rc="$(sed -n '4p' "$report")"
+            test "$revision" = "$EXPECTED_REVISION"
+            test "$scenario" = "$SMOKE_SCENARIO"
+            case "$scenario:$stage:$rc" in
+              pass:manifest-present:0|expected-failure:synthetic-failure:42) ;;
+              *) echo 'Unexpected qualification result'; exit 1 ;;
+            esac
+            printf 'REPORT_VALIDATED revision=%s scenario=%s stage=%s exit=%s\n' "$revision" "$scenario" "$stage" "$rc"
+
 workflows:
-  infrastructure-smoke:
+  infrastructure-report-smoke:
     jobs:
-      - checkout-smoke:
+      - verify-smoke:
+          name: verify-pass
+          scenario: pass
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - verify-smoke:
+          name: verify-expected-failure
+          scenario: expected-failure
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - validate-report:
+          name: validate-pass-report
+          scenario: pass
+          requires:
+            - verify-pass:
+                - success
+                - failed
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - validate-report:
+          name: validate-failure-report
+          scenario: expected-failure
+          requires:
+            - verify-expected-failure:
+                - success
+                - failed
           filters:
             branches:
               only: infra/test-env-001
