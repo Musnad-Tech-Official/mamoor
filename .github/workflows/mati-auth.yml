@@ -89,7 +89,8 @@ jobs:
               cp "$RUNNER_TEMP/mati-original-entry.tsx" "$repo/apps/universal/src/app/index.tsx"
               rm -f "$RUNNER_TEMP/mati-original-entry.tsx"
             fi
-            rm -rf "$RUNNER_TEMP/mati-ui-export"
+            rm -rf "$RUNNER_TEMP/mati-ui-export" "$RUNNER_TEMP/mati-browser-tool"
+            rm -f "$RUNNER_TEMP/mati-ui-export.log"
             rm -f "$repo/apps/universal/tests/.mati-auth-probe.mjs" "$RUNNER_TEMP/mati-status.json" "$RUNNER_TEMP/mati-start.log" "$RUNNER_TEMP/mati-stop.log" "$RUNNER_TEMP/mati-intentional-failure.log"
             if docker ps -a --format '{{.Names}}' | grep -E '^supabase_.*_mati$'; then
               echo MATI_STACK_CONTAINERS_REMAIN
@@ -316,7 +317,25 @@ jobs:
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-web-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-native-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           if test "$extra_result" = 0; then
-            command -v google-chrome >/dev/null
+            browser=""
+            for candidate in "${CHROME_BIN:-}" "$(command -v google-chrome || true)" "$(command -v chromium || true)" "$(command -v chromium-browser || true)" /opt/google/chrome/chrome /usr/local/share/chromium/chrome; do
+              if test -n "$candidate" && test -x "$candidate" && "$candidate" --version >/dev/null 2>&1; then
+                browser="$candidate"
+                break
+              fi
+            done
+            if test -z "$browser"; then
+              echo MATI_BROWSER_RUNNER_BINARY_MISSING
+              mkdir -p "$RUNNER_TEMP/mati-browser-tool"
+              curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 180 --max-filesize 250000000 https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.77/linux64/chrome-linux64.zip -o "$RUNNER_TEMP/mati-browser-tool/chrome.zip"
+              sha256sum "$RUNNER_TEMP/mati-browser-tool/chrome.zip" | cut -d' ' -f1
+              unzip -q "$RUNNER_TEMP/mati-browser-tool/chrome.zip" -d "$RUNNER_TEMP/mati-browser-tool"
+              browser="$RUNNER_TEMP/mati-browser-tool/chrome-linux64/chrome"
+              "$browser" --version | grep -F '151.0.7922.77'
+            fi
+            export MATI_BROWSER_BIN="$browser"
+            "$browser" --version
+            echo MATI_BROWSER_BINARY_PASS
             git diff --exit-code -- apps/universal/src/app/index.tsx
             cp apps/universal/src/app/index.tsx "$RUNNER_TEMP/mati-original-entry.tsx"
             cp apps/universal/tests/auth-ui-probe.tsx.txt apps/universal/src/app/index.tsx

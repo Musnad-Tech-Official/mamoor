@@ -297,8 +297,10 @@ async function main() {
       server.once('error', reject);
       server.listen(44443, '127.0.0.1', resolve);
     });
+    const browser = process.env.MATI_BROWSER_BIN;
+    check(typeof browser === 'string' && browser.startsWith('/'));
     chrome = spawn(
-      'google-chrome',
+      browser,
       [
         '--headless=new',
         '--no-sandbox',
