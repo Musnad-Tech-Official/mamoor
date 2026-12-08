@@ -163,8 +163,7 @@ async function main() {
             continue;
           const tokens = url.searchParams.getAll('token');
           check(
-            tokens.length === 1 &&
-              /^[A-Za-z0-9_-]{20,512}$/.test(tokens[0]),
+            tokens.length === 1 && /^[A-Za-z0-9_-]{20,512}$/.test(tokens[0]),
           );
           seen.add(item.ID);
           emit('MATI_EXPIRY_DEFAULT_TEMPLATE_FIXTURE');
