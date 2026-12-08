@@ -7,3 +7,7 @@ The browser identity port uses the configured exact HTTPS origin, same-origin cr
 The actual screen component and account/MFA transport wiring must be reviewed and tested separately. No production route or hosting activation by these files.
 
 The reusable AuthScreen component now renders the six documented presentation states using existing design tokens, with Arabic default and English, labelled fields, masked password/token/code, generic results, busy-state controls, lifecycle fencing and explicit identity-only messaging. Recovery and MFA actions are injected and disabled when missing; the component is not attached to the app's default route or deployed. A production-capable native/web action transport, secure email callback and actual runtime checks remain required. The current component must not be treated as an end-to-end implementation or authorization gate.
+
+## Native actions candidate
+
+The native composition reuses the secure-store SDK identity client only for MFA, with fresh nonpersistent SDK instances for token consumption and recovery requests. The caller supplies an exact reviewed HTTPS callback origin; no production origin is assumed. Only provider-verified matching identity and explicit JWT AAL are used. Pending enrollment is bound to the verified identity and expires locally; logout and new sign-in clear the local pending binding, never remove provider factors. A lost/ambiguous outcome does not grant assurance. The default route remains disabled; real local SDK integration and device UI execution must be verified separately.
