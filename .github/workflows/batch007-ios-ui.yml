@@ -1,0 +1,222 @@
+name: Batch 007 disposable iOS UI
+on:
+  push:
+    branches: ['batch/EXEC-BATCH-007']
+    paths:
+      - '.github/workflows/batch007-ios-ui.yml'
+      - 'apps/universal/tests/native-ui-probe.tsx.txt'
+permissions:
+  contents: read
+jobs:
+  ios-ui:
+    runs-on: macos-26
+    timeout-minutes: 55
+    env:
+      CI: 'true'
+      EXPO_NO_DOTENV: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Create and execute disposable XCUITest target
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          test ! -e apps/universal/.env.local
+          test ! -e apps/universal/ios
+          repo="$GITHUB_WORKSPACE"
+          cd "$repo"
+          npm install --prefix "$RUNNER_TEMP/mamoor-tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+          test "$(node --version)" = v22.23.5
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+          cp apps/universal/src/app/index.tsx "$RUNNER_TEMP/mati-ios-entry.tsx"
+          cp apps/universal/app.json "$RUNNER_TEMP/mati-ios-app.json"
+          device=""
+          cleanup() {
+            result=$?
+            trap - EXIT
+            if test -n "$device"; then
+              xcrun simctl terminate "$device" org.mamoor.batch007.iosprobe >/dev/null 2>&1 || true
+              xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
+              if xcrun simctl delete "$device"; then
+                echo MATI_IOS_UI_SIMULATOR_CLEANUP_PASS
+              else
+                result=1
+              fi
+            fi
+            cd "$repo"
+            cp "$RUNNER_TEMP/mati-ios-entry.tsx" apps/universal/src/app/index.tsx || result=1
+            cp "$RUNNER_TEMP/mati-ios-app.json" apps/universal/app.json || result=1
+            rm -f "$RUNNER_TEMP/mati-ios-entry.tsx" "$RUNNER_TEMP/mati-ios-app.json" "$RUNNER_TEMP/mati-ios-test.log"
+            rm -rf apps/universal/ios "$RUNNER_TEMP/mati-ios-derived" "$RUNNER_TEMP/mati-ios-results.xcresult"
+            git diff --exit-code -- apps/universal/src/app/index.tsx apps/universal/app.json pnpm-lock.yaml || result=1
+            exit "$result"
+          }
+          trap cleanup EXIT
+          cp apps/universal/tests/native-ui-probe.tsx.txt apps/universal/src/app/index.tsx
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('apps/universal/app.json')
+          d = json.loads(p.read_text())
+          d['expo']['ios'] = {'bundleIdentifier': 'org.mamoor.batch007.iosprobe'}
+          p.write_text(json.dumps(d))
+          PY
+          pnpm run typecheck
+          pnpm --filter @mamoor/universal exec expo prebuild --platform ios --no-install
+          cd apps/universal/ios
+          pod install
+          ruby -e 'require "xcodeproj"; puts "MATI_IOS_XCODEPROJ_AVAILABLE"'
+          project="$(find . -maxdepth 1 -name '*.xcodeproj' -print -quit)"
+          workspace="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          test -n "$project" && test -n "$workspace"
+          mkdir -p MamoorUIProbeTests
+          cat > MamoorUIProbeTests/MamoorUIProbeTests.swift <<'SWIFT'
+          import XCTest
+
+          final class MamoorUIProbeTests: XCTestCase {
+              private let app = XCUIApplication(bundleIdentifier: "org.mamoor.batch007.iosprobe")
+
+              private func element(_ label: String, prefix: Bool = false, hittable: Bool = false) -> XCUIElement {
+                  let predicate = NSPredicate(format: prefix ? "label BEGINSWITH %@" : "label == %@", label)
+                  let match = app.descendants(matching: .any).matching(predicate).firstMatch
+                  for attempt in 0..<8 {
+                      if match.waitForExistence(timeout: 2) && (!hittable || match.isHittable) {
+                          return match
+                      }
+                      let scroll = app.scrollViews.firstMatch
+                      if scroll.exists {
+                          if attempt < 4 { scroll.swipeUp() } else { scroll.swipeDown() }
+                      }
+                  }
+                  XCTFail("Expected synthetic UI element unavailable: " + label)
+                  return match
+              }
+
+              private func tap(_ label: String) {
+                  let button = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+                  if button.waitForExistence(timeout: 2) && button.isHittable {
+                      button.tap()
+                  } else {
+                      element(label, hittable: true).tap()
+                  }
+              }
+
+              private func fill(_ label: String, _ value: String, secure: Bool = false) {
+                  let fields = secure ? app.secureTextFields : app.textFields
+                  let input = fields.matching(NSPredicate(format: "label == %@", label)).firstMatch
+                  for attempt in 0..<8 {
+                      if input.waitForExistence(timeout: 2) && input.isHittable {
+                          input.tap()
+                          input.typeText(value)
+                          return
+                      }
+                      let scroll = app.scrollViews.firstMatch
+                      if scroll.exists {
+                          if attempt < 4 { scroll.swipeUp() } else { scroll.swipeDown() }
+                      }
+                  }
+                  XCTFail("Expected synthetic input unavailable: " + label)
+              }
+
+              func testBilingualIdentityLifecycle() {
+                  continueAfterFailure = false
+                  app.launch()
+                  XCTAssertTrue(element("تسجيل الدخول").exists)
+                  tap("English")
+                  XCTAssertTrue(element("Sign in").exists)
+                  tap("Activate account")
+                  XCTAssertTrue(element("Activation or recovery token").exists)
+                  tap("Back to sign in")
+                  XCTAssertTrue(element("Sign in").exists)
+                  tap("Forgot password?")
+                  XCTAssertTrue(element("Email address").exists)
+                  tap("Back to sign in")
+                  XCTAssertTrue(element("Sign in").exists)
+                  tap("Reset password")
+                  XCTAssertTrue(element("New password").exists)
+                  tap("Back to sign in")
+                  XCTAssertTrue(element("Sign in").exists)
+                  print("MATI_IOS_UI_BILINGUAL_FORMS_PASS")
+
+                  fill("Email address", "probe@example.test")
+                  fill("Password", "ProbePass1234", secure: true)
+                  tap("Sign in")
+                  XCTAssertTrue(element("Identity verified").exists)
+                  tap("Multi-factor verification")
+                  tap("Check authentication factors")
+                  tap("Set up authenticator")
+                  XCTAssertTrue(element("Enter the setup key", prefix: true).exists)
+                  fill("Verification code", "000000", secure: true)
+                  tap("Continue")
+                  XCTAssertTrue(element("Could not complete the operation", prefix: true).exists)
+                  fill("Verification code", "123456", secure: true)
+                  tap("Continue")
+                  XCTAssertTrue(element("Verified. Access still requires authorized permissions.").exists)
+                  print("MATI_IOS_UI_MFA_PASS")
+                  tap("Back to sign in")
+                  XCTAssertTrue(element("Identity verified").exists)
+                  XCUIDevice.shared.press(.home)
+                  sleep(2)
+                  app.activate()
+                  XCTAssertTrue(element("Identity verified").exists)
+                  tap("Sign out")
+                  XCTAssertTrue(element("Sign in").exists)
+                  print("MATI_IOS_UI_RESUME_LOGOUT_PASS")
+              }
+          }
+          SWIFT
+          ruby - "$project" <<'RUBY'
+          require 'xcodeproj'
+          project = Xcodeproj::Project.open(ARGV.fetch(0))
+          apps = project.targets.select { |t| t.product_type == 'com.apple.product-type.application' }
+          raise 'Expected one app target' unless apps.length == 1
+          app = apps.first
+          deployment = app.build_configurations.find { |c| c.name == 'Release' }.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+          deployment ||= '15.1'
+          target = project.new_target(:ui_test_bundle, 'MamoorUIProbeTests', :ios, deployment, nil, :swift)
+          group = project.main_group.new_group('MamoorUIProbeTests', 'MamoorUIProbeTests')
+          source = group.new_file('MamoorUIProbeTests.swift')
+          target.add_file_references([source])
+          target.add_dependency(app)
+          target.build_configurations.each do |config|
+            settings = config.build_settings
+            settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'org.mamoor.batch007.iosprobe.uitests'
+            settings['GENERATE_INFOPLIST_FILE'] = 'YES'
+            settings['SWIFT_VERSION'] = '5.0'
+            settings['TEST_TARGET_NAME'] = app.name
+            settings['TARGETED_DEVICE_FAMILY'] = '1'
+          end
+          project.save
+          scheme = Xcodeproj::XCScheme.new
+          scheme.configure_with_targets(app, target, launch_target: true)
+          scheme.test_action.build_configuration = 'Release'
+          scheme.save_as(project.path, 'MamoorUIProbe', true)
+          puts 'MATI_IOS_UI_TARGET_READY'
+          RUBY
+          runtime="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(r) if x.get("isAvailable") and x["name"].startswith("iOS")))')"
+          type="$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; r=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in r if x["name"]=="iPhone 17 Pro"))')"
+          device="$(xcrun simctl create MamoorB007UI "$type" "$runtime")"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          echo MATI_IOS_UI_SIMULATOR_READY
+          code=0
+          xcodebuild -workspace "$workspace" -scheme MamoorUIProbe -configuration Release -sdk iphonesimulator -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/mati-ios-derived" -resultBundlePath "$RUNNER_TEMP/mati-ios-results.xcresult" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test >"$RUNNER_TEMP/mati-ios-test.log" 2>&1 || code=$?
+          grep -E 'MATI_IOS_UI_.*_PASS|Test Case .* (passed|failed)|\*\* TEST (SUCCEEDED|FAILED) \*\*' "$RUNNER_TEMP/mati-ios-test.log" || true
+          if test "$code" != 0; then
+            grep -E 'error:|Expected synthetic|Testing failed' "$RUNNER_TEMP/mati-ios-test.log" | tail -n 20 || true
+            exit "$code"
+          fi
+          grep -Fq MATI_IOS_UI_BILINGUAL_FORMS_PASS "$RUNNER_TEMP/mati-ios-test.log"
+          grep -Fq MATI_IOS_UI_MFA_PASS "$RUNNER_TEMP/mati-ios-test.log"
+          grep -Fq MATI_IOS_UI_RESUME_LOGOUT_PASS "$RUNNER_TEMP/mati-ios-test.log"
+          echo MATI_IOS_UI_REAL_RUNTIME_PASS
