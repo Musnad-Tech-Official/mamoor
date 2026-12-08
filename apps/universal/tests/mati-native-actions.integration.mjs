@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createClient } from '@supabase/supabase-js';
+import { parseAuthCallback } from '../src/lib/auth/callback.ts';
 import { createNativeAuthActions } from '../src/lib/auth/native-actions.ts';
 import { createIdentityController } from '../src/lib/auth/controller.ts';
 import { createSdkTransport } from '../src/lib/auth/sdk-transport.ts';
@@ -172,20 +173,12 @@ async function main() {
         check(typeof html === 'string' && html.length < 65536);
         const links = [...html.matchAll(/href=["']([^"']+)["']/gi)];
         for (const link of links) {
-          const url = new URL(link[1].replaceAll('&amp;', '&'));
-          if (
-            !origins.includes(url.origin) ||
-            url.pathname !== '/auth/v1/verify' ||
-            url.searchParams.get('type') !== purpose
-          )
-            continue;
-          check(url.searchParams.get('redirect_to') === redirectTo);
-          const tokens = url.searchParams.getAll('token');
-          check(
-            tokens.length === 1 && /^[A-Za-z0-9_-]{20,512}$/.test(tokens[0]),
-          );
+          const value = link[1].replaceAll('&amp;', '&');
+          const callback = parseAuthCallback(value, origin);
+          if (!callback || callback.purpose !== purpose) continue;
+          check(value === redirectTo + '#token_hash=' + callback.tokenHash);
           seen.add(item.ID);
-          return tokens[0];
+          return callback.tokenHash;
         }
       }
       await delay(500);

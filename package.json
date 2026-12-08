@@ -11,7 +11,7 @@
     "typecheck": "pnpm -r --if-present run typecheck",
     "lint": "eslint . --max-warnings 0",
     "format:check": "prettier --check .",
-    "test": "node --experimental-strip-types --test packages/config/tests/env.test.mjs && pnpm --filter @mamoor/ui test && node --experimental-strip-types --test apps/universal/tests/auth.test.mjs && node --test packages/auth-bff/tests/http.test.mjs && node --test packages/auth-bff/tests/session.test.mjs && node --test packages/auth-bff/tests/account-actions.test.mjs packages/auth-bff/tests/assurance.test.mjs && node --test packages/auth-bff/tests/durable-store.test.mjs && node --experimental-strip-types --test apps/universal/tests/auth-presentation.test.mjs && node --test packages/auth-bff/tests/account-http.test.mjs && node --experimental-strip-types --test apps/universal/tests/native-actions.test.mjs"
+    "test": "node --experimental-strip-types --test packages/config/tests/env.test.mjs && pnpm --filter @mamoor/ui test && node --experimental-strip-types --test apps/universal/tests/auth.test.mjs && node --test packages/auth-bff/tests/http.test.mjs && node --test packages/auth-bff/tests/session.test.mjs && node --test packages/auth-bff/tests/account-actions.test.mjs packages/auth-bff/tests/assurance.test.mjs && node --test packages/auth-bff/tests/durable-store.test.mjs && node --experimental-strip-types --test apps/universal/tests/auth-presentation.test.mjs && node --test packages/auth-bff/tests/account-http.test.mjs && node --experimental-strip-types --test apps/universal/tests/native-actions.test.mjs && node --experimental-strip-types --test apps/universal/tests/callback.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

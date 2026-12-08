@@ -146,8 +146,31 @@ jobs:
           updated = updated[:start.end()] + block + updated[end:]
           before["auth"]["mfa"]["totp"].update({"enroll_enabled": True, "verify_enabled": True})
           assert tomllib.loads(updated) == before
+          start = re.search(r"(?m)^\[auth\.email\]\s*$", updated)
+          assert start
+          following = re.search(r"(?m)^\[", updated[start.end():])
+          end = start.end() + following.start() if following else len(updated)
+          block = updated[start.end():end]
+          block, count = re.subn(r"(?m)^otp_expiry\s*=.*$", "otp_expiry = 60", block)
+          assert count == 1
+          updated = updated[:start.end()] + block + updated[end:]
+          before["auth"]["email"]["otp_expiry"] = 60
+          assert tomllib.loads(updated) == before
+          assert "template" not in before["auth"]["email"] or not any(
+              name in before["auth"]["email"]["template"] for name in ("invite", "recovery")
+          )
+          updated += '\n[auth.email.template.invite]\nsubject = "Mamoor test invitation"\ncontent_path = "./supabase/templates/invite.html"\n'
+          updated += '\n[auth.email.template.recovery]\nsubject = "Mamoor test recovery"\ncontent_path = "./supabase/templates/recovery.html"\n'
+          before["auth"]["email"].setdefault("template", {}).update({
+              "invite": {"subject": "Mamoor test invitation", "content_path": "./supabase/templates/invite.html"},
+              "recovery": {"subject": "Mamoor test recovery", "content_path": "./supabase/templates/recovery.html"},
+          })
+          assert tomllib.loads(updated) == before
           path.write_text(updated)
           PY
+          mkdir -p supabase/templates
+          cp "$repo/packages/auth-bff/email/invite.html" supabase/templates/invite.html
+          cp "$repo/packages/auth-bff/email/recovery.html" supabase/templates/recovery.html
           echo MATI_LOCAL_AUTH_CONFIG_PASS
           if ! supabase start >>"$RUNNER_TEMP/mati-start.log" 2>&1; then
             echo MATI_STACK_START_FAILED
@@ -313,7 +336,7 @@ jobs:
           timeout 150 node apps/universal/tests/mati-bff.integration.mjs "$RUNNER_TEMP/mati-status.json"
           extra_result=0
           timeout 150 node apps/universal/tests/mati-durable.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
-          timeout 150 node apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node --experimental-strip-types apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-web-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           timeout 150 node --experimental-strip-types apps/universal/tests/mati-native-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
           if test "$extra_result" = 0; then
