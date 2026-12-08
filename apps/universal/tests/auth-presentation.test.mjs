@@ -1,6 +1,9 @@
 /* global Response:readonly */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
+import ts from 'typescript';
 import {
   createWebAuthActions,
   createWebIdentityTransport,
@@ -214,4 +217,94 @@ test('web account actions accept only route-specific token-free results', async 
     response(url, { ...replies['mfa/status'], secret: 'reject' }),
   );
   assert.equal(await leaked.inspectMfa(), null);
+});
+
+test('native UI selector contract targets controls independently of locale', () => {
+  const source = ts.createSourceFile(
+    'AuthScreen.tsx',
+    readFileSync(
+      new URL('../src/components/auth/AuthScreen.tsx', import.meta.url),
+      'utf8',
+    ),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  const actual = { action: [], field: [], direct: [] };
+  const targets = [];
+  const masked = [];
+  let ordinal = false;
+  function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      ['action', 'field'].includes(node.expression.text)
+    ) {
+      const kind = node.expression.text;
+      const id = node.arguments[0];
+      if (ts.isStringLiteral(id)) {
+        actual[kind].push(id.text);
+        if (
+          kind === 'field' &&
+          node.arguments[4]?.kind === ts.SyntaxKind.TrueKeyword
+        ) {
+          masked.push(id.text);
+        }
+      } else {
+        assert.equal(kind, 'action');
+        assert.equal(id.getText(source), '`auth-factor-${index + 1}`');
+        ordinal = true;
+      }
+    }
+    if (ts.isJsxAttribute(node) && node.name.getText(source) === 'testID') {
+      const tag = node.parent.parent.tagName.getText(source);
+      const value = node.initializer;
+      if (ts.isStringLiteral(value)) {
+        actual.direct.push(value.text + ':' + tag);
+      } else {
+        assert.equal(value.getText(source), '{testID}');
+        targets.push(tag);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.deepEqual(actual.action.sort(), [
+    'auth-activate',
+    'auth-back',
+    'auth-enroll',
+    'auth-factors',
+    'auth-forgot',
+    'auth-logout',
+    'auth-logout',
+    'auth-mfa',
+    'auth-recheck',
+    'auth-reset',
+    'auth-submit',
+  ]);
+  assert.deepEqual(actual.field.sort(), [
+    'auth-code',
+    'auth-email',
+    'auth-new-password',
+    'auth-password',
+    'auth-token',
+  ]);
+  assert.deepEqual(actual.direct.sort(), [
+    'auth-blocked:Text',
+    'auth-heading:Text',
+    'auth-language:Pressable',
+    'auth-message:Text',
+    'auth-no-access:Text',
+    'auth-setup-key:Text',
+    'auth-setup:Text',
+    'auth-verified:Text',
+  ]);
+  assert.deepEqual(targets.sort(), ['Pressable', 'TextInput']);
+  assert.deepEqual(masked.sort(), [
+    'auth-code',
+    'auth-new-password',
+    'auth-password',
+    'auth-token',
+  ]);
+  assert.equal(ordinal, true);
 });
