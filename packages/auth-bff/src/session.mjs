@@ -151,6 +151,8 @@ export function createSessionService({
       inspected = await assurance.inspect(next.session, next.userId);
       if (inspected?.session != null)
         next = { ...next, session: inspected.session };
+      if (time() >= Math.min(next.absoluteUntil, next.idleUntil))
+        return retire(next);
       if (
         inspected?.kind !== 'verified' ||
         !['aal1', 'aal2'].includes(inspected.level) ||
@@ -176,6 +178,8 @@ export function createSessionService({
         const result = await assurance.enroll(next.session, next.userId);
         if (result?.session != null)
           next = { ...next, session: result.session };
+        if (time() >= Math.min(next.absoluteUntil, next.idleUntil))
+          return retire(next);
         if (
           result?.kind !== 'enrollment' ||
           typeof result.factorId !== 'string' ||
@@ -184,8 +188,6 @@ export function createSessionService({
           !/^[A-Z2-7]{16,128}$/.test(result.secret)
         )
           return denied();
-        if (time() >= Math.min(next.absoluteUntil, next.idleUntil))
-          return retire(next);
         next = {
           ...next,
           mfaPending: { factorId: result.factorId, expiresAt: time() + 600000 },
@@ -207,12 +209,12 @@ export function createSessionService({
         input.code,
       );
       if (result?.session != null) next = { ...next, session: result.session };
+      if (time() >= Math.min(next.absoluteUntil, next.idleUntil))
+        return retire(next);
       if (result?.kind !== 'verified' || result.level !== 'aal2')
         return result?.retryable === true
           ? { next, reply: actionResponse({ kind: 'mfa-rejected' }) }
           : denied();
-      if (time() >= Math.min(next.absoluteUntil, next.idleUntil))
-        return retire(next);
       if (pending) {
         const { mfaPending, ...retained } = next;
         if (!mfaPending) return denied();

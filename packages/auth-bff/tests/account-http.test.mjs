@@ -19,6 +19,8 @@ function fixture() {
   let level = 'aal1';
   let nextLevel = 'aal1';
   let factors = [];
+  let inspectDelay = 0;
+  let verifyDelay = 0;
   const records = new Map();
   const calls = [];
   const provider = {
@@ -57,6 +59,7 @@ function fixture() {
   const assurance = {
     async inspect(session, uid) {
       assert.equal(uid, userId);
+      now += inspectDelay;
       return {
         kind: 'verified',
         level,
@@ -73,6 +76,7 @@ function fixture() {
     async verify(session, uid, factor, code) {
       assert.equal(uid, userId);
       calls.push(['verify', factor, code]);
+      now += verifyDelay;
       if (code !== '123456')
         return { kind: 'blocked', retryable: true, session };
       level = 'aal2';
@@ -116,6 +120,8 @@ function fixture() {
     send,
     login,
     advance: (ms) => (now += ms),
+    delayInspection: (ms) => (inspectDelay = ms),
+    delayVerification: (ms) => (verifyDelay = ms),
     existing: () => {
       nextLevel = 'aal2';
       factors = [factorId];
@@ -227,4 +233,24 @@ test('expired enrollment and AAL1 with existing factor deny new enrollment', asy
     g.calls.some((call) => call[0] === 'enroll'),
     false,
   );
+});
+
+test('MFA inspection and retry cannot return after session expiry', async () => {
+  const f = fixture();
+  const cookie = await f.login();
+  f.delayInspection(15 * 60 * 1000);
+  const status = await f.send('mfa/status', {}, cookie);
+  assert.deepEqual(await status.json(), { kind: 'signed-out' });
+  assert.equal(f.records.size, 0);
+  const g = fixture();
+  const second = await g.login();
+  await g.send('mfa/enroll', {}, second);
+  g.delayVerification(15 * 60 * 1000);
+  const reply = await g.send(
+    'mfa/verify',
+    { factorId, code: '000000' },
+    second,
+  );
+  assert.deepEqual(await reply.json(), { kind: 'signed-out' });
+  assert.equal(g.records.size, 0);
 });

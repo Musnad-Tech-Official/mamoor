@@ -13,12 +13,14 @@ function fixture({
   mismatch = false,
   denyUpgrade = false,
   hasFactor = false,
+  rotateOnRestore = false,
 } = {}) {
   const calls = [];
   const service = createAssuranceService(() => ({
     auth: {
       async setSession(session) {
-        return { error: null, data: { session: { ...session, user } } };
+        const active = rotateOnRestore ? upgraded : session;
+        return { error: null, data: { session: { ...active, user } } };
       },
       async getUser() {
         return {
@@ -112,6 +114,7 @@ test('identity mismatch, malformed factor or unverified AAL2 are blocked', async
     await h.service.verify(initial, userId, factorId, '123456'),
     {
       kind: 'blocked',
+      session: upgraded,
     },
   );
 });
@@ -122,4 +125,21 @@ test('existing verified factor requires AAL2 before new enrollment', async () =>
     kind: 'blocked',
   });
   assert.deepEqual(f.calls, [['aal', initial.access_token]]);
+});
+
+test('rotated provider credentials survive failed identity check for cleanup only', async () => {
+  const f = fixture({ mismatch: true, rotateOnRestore: true });
+  assert.deepEqual(await f.service.inspect(initial, userId), {
+    kind: 'blocked',
+    session: upgraded,
+  });
+  assert.deepEqual(await f.service.enroll(initial, userId), {
+    kind: 'blocked',
+    session: upgraded,
+  });
+  assert.deepEqual(
+    await f.service.verify(initial, userId, factorId, '123456'),
+    { kind: 'blocked', session: upgraded },
+  );
+  assert.deepEqual(f.calls, []);
 });
