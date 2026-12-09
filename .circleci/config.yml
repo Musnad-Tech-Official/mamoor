@@ -95,7 +95,7 @@ jobs:
       - run:
           name: Publish only verified synthetic report to PR 12
           command: |
-            node <<'JS'
+            node \<<'JS'
             const fs = require('node:fs');
             const root = '/tmp/mamoor-ci-report/';
             const revision = process.env.EXPECTED_REVISION;
