@@ -7,7 +7,7 @@ jobs:
     parameters:
       scenario:
         type: enum
-        enum: ["pass", "expected-failure"]
+        enum: [pass, expected-failure]
     docker:
       - image: cimg/base:2025.01
     resource_class: small
@@ -52,7 +52,7 @@ jobs:
     parameters:
       scenario:
         type: enum
-        enum: ["pass", "expected-failure"]
+        enum: [pass, expected-failure]
     docker:
       - image: cimg/base:2025.01
     resource_class: small
