@@ -142,6 +142,7 @@ jobs:
                   body: JSON.stringify({ body }),
                 }
               );
+              console.log('GitHub API status: ' + response.status);
               if (response.status !== 201) {
                 throw new Error('Report publication failed: HTTP ' + response.status);
               }
@@ -151,8 +152,11 @@ jobs:
               }
               console.log('Published report comment ' + result.id);
             }
-            publish().catch(() => {
-              console.error('Report publication failed; inspect job status.');
+            publish().catch((error) => {
+              const code = error?.cause?.code;
+              const allowed = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
+              const kind = error?.name === 'TimeoutError' ? 'timeout' : allowed.includes(code) ? code : 'other';
+              console.error('Report publication failed; diagnostic: ' + kind);
               process.exitCode = 1;
             });
             JS
