@@ -63,11 +63,28 @@ jobs:
           }
           trap cleanup EXIT
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
-          test -r /dev/kvm && test -w /dev/kvm
-          "$emulator" -accel-check
-          if [[ ! -d "$sdk/system-images/android-35/google_apis/x86_64" ]]; then
-            timeout 300 "$sdkmanager" --sdk_root="$sdk" "$image"
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            echo 'ANDROID_KVM_UNAVAILABLE'
+            exit 1
           fi
+          packages=()
+          [[ -x "$emulator" ]] || packages+=(emulator)
+          [[ -x "$adb" ]] || packages+=(platform-tools)
+          [[ -d "$sdk/system-images/android-35/google_apis/x86_64" ]] || packages+=("$image")
+          if (( ${#packages[@]} )); then
+            if [[ ! -x "$sdkmanager" ]]; then
+              echo 'ANDROID_SDKMANAGER_UNAVAILABLE'
+              exit 1
+            fi
+            printf 'Installing Android SDK package: %s\n' "${packages[@]}"
+            timeout 360 "$sdkmanager" --sdk_root="$sdk" "${packages[@]}"
+          fi
+          test -x "$emulator" && test -x "$adb" && test -x "$avdmanager" || {
+            echo 'ANDROID_SDK_TOOLS_UNAVAILABLE'
+            exit 1
+          }
+          "$emulator" -version
+          "$emulator" -accel-check
           devices="$(timeout 10 "$adb" devices)"
           if grep -q '^emulator-5554[[:space:]]' <<<"$devices"; then
             echo 'ANDROID_EMULATOR_PORT_ALREADY_IN_USE'
