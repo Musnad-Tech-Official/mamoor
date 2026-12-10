@@ -1,18 +1,476 @@
-# TEST-ENV-001: isolated iOS Maestro fixture, not product UI acceptance.
-# Prior Android Maestro, both executor and generic report qualification retained in Git history.
+# TEST-ENV-001 consolidated qualification. Synthetic fixtures only.
+# Explicit run-ci opt-in; fixed infrastructure branch and report destination.
 version: 2.1
 
+parameters:
+  run_native_qualification:
+    type: boolean
+    default: true
+  run_generic_report_smoke:
+    type: boolean
+    default: false
+
 jobs:
+  verify-smoke:
+    parameters:
+      scenario:
+        type: enum
+        enum: [pass, expected-failure]
+    docker:
+      - image: cimg/base:2025.01
+    resource_class: small
+    environment:
+      SMOKE_SCENARIO: << parameters.scenario >>
+      EXPECTED_REVISION: << pipeline.git.revision >>
+    steps:
+      - checkout
+      - run:
+          name: Capture bounded synthetic check result
+          command: |
+            set -eu
+            umask 077
+            mkdir -p /tmp/mamoor-ci-report
+            revision="$(git rev-parse HEAD)"
+            stage=checkout
+            rc=0
+            if [ "$revision" != "$EXPECTED_REVISION" ]; then
+              stage=revision-mismatch
+              rc=1
+            elif [ ! -f package.json ]; then
+              stage=manifest-missing
+              rc=1
+            elif [ "$SMOKE_SCENARIO" = "expected-failure" ]; then
+              stage=synthetic-failure
+              rc=42
+            else
+              stage=manifest-present
+            fi
+            printf '%s\n' "$revision" "$SMOKE_SCENARIO" "$stage" "$rc" > "/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt"
+      - persist_to_workspace:
+          root: /tmp/mamoor-ci-report
+          paths:
+            - << parameters.scenario >>.txt
+      - run:
+          name: Preserve actual check exit code
+          command: |
+            set -eu
+            exit "$(sed -n '4p' "/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt")"
+
+  validate-report:
+    parameters:
+      scenario:
+        type: enum
+        enum: [pass, expected-failure]
+    docker:
+      - image: cimg/base:2025.01
+    resource_class: small
+    environment:
+      SMOKE_SCENARIO: << parameters.scenario >>
+      EXPECTED_REVISION: << pipeline.git.revision >>
+    steps:
+      - attach_workspace:
+          at: /tmp/mamoor-ci-report
+      - run:
+          name: Verify report without checkout or credentials
+          command: |
+            set -eu
+            report="/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt"
+            test -f "$report"
+            test ! -L "$report"
+            test "$(wc -c < "$report")" -le 180
+            test "$(wc -l < "$report")" -eq 4
+            revision="$(sed -n '1p' "$report")"
+            scenario="$(sed -n '2p' "$report")"
+            stage="$(sed -n '3p' "$report")"
+            rc="$(sed -n '4p' "$report")"
+            test "$revision" = "$EXPECTED_REVISION"
+            test "$scenario" = "$SMOKE_SCENARIO"
+            case "$scenario:$stage:$rc" in
+              pass:manifest-present:0|expected-failure:synthetic-failure:42) ;;
+              *) echo 'Unexpected qualification result'; exit 1 ;;
+            esac
+            printf 'REPORT_VALIDATED revision=%s scenario=%s stage=%s exit=%s\n' "$revision" "$scenario" "$stage" "$rc"
+
+  publish-smoke-report:
+    docker:
+      - image: cimg/node:24.22.0
+    resource_class: small
+    environment:
+      EXPECTED_REVISION: << pipeline.git.revision >>
+    steps:
+      - attach_workspace:
+          at: /tmp/mamoor-ci-report
+      - run:
+          name: Publish only verified synthetic report to PR 12
+          command: |
+            node \<<'JS'
+            const fs = require('node:fs');
+            const root = '/tmp/mamoor-ci-report/';
+            const revision = process.env.EXPECTED_REVISION;
+            if (!/^[a-f0-9]{40}$/.test(revision || '')) {
+              throw new Error('Invalid revision');
+            }
+            for (const [scenario, stage, code] of [
+              ['pass', 'manifest-present', '0'],
+              ['expected-failure', 'synthetic-failure', '42'],
+            ]) {
+              const file = root + scenario + '.txt';
+              const stat = fs.lstatSync(file);
+              if (!stat.isFile() || stat.size > 180) {
+                throw new Error('Invalid report file');
+              }
+              const expected = [revision, scenario, stage, code, ''].join('\n');
+              if (fs.readFileSync(file, 'utf8') !== expected) {
+                throw new Error('Report validation failed');
+              }
+            }
+            const token = process.env.GITHUB_REPORT_TOKEN;
+            if (!token) throw new Error('Reporting context unavailable');
+            const body = [
+              '## Mamoor TEST-ENV-001 — structured report smoke',
+              '',
+              'Commit: ' + revision,
+              'PASS — manifest-present (exit 0)',
+              'EXPECTED FAIL — synthetic-failure (exit 42)',
+              'Both report payloads validated. No product/native test acceptance.',
+            ].join('\n');
+            async function publish() {
+              const response = await fetch(
+                'https://api.github.com/repos/Musnad-Tech-Official/mamoor/issues/12/comments',
+                {
+                  method: 'POST',
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(20000),
+                  headers: {
+                    Authorization: 'Bearer ' + token,
+                    Accept: 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({ body }),
+                }
+              );
+              console.log('GitHub API status: ' + response.status);
+              if (response.status !== 201) {
+                // Only fixed categories are logged; never print response text or headers.
+                let message = '';
+                try {
+                  const errorBody = await response.json();
+                  if (typeof errorBody?.message === 'string') {
+                    message = errorBody.message.toLowerCase();
+                  }
+                } catch {}
+                const permissions = response.headers.get('x-accepted-github-permissions') || '';
+                const permissionAdvertised = /(?:issues|pull_requests)=write/.test(permissions);
+                const category =
+                  response.status === 401 ? 'authentication' :
+                  response.headers.get('x-ratelimit-remaining') === '0' ? 'primary-rate-limit' :
+                  response.headers.has('retry-after') || /secondary rate limit|abuse detection/.test(message) ? 'secondary-rate-limit' :
+                  response.headers.has('x-github-sso') || /saml|single sign-on/.test(message) ? 'organization-sso' :
+                  /ip allow list|ip allowlist|ip address.*not allowed/.test(message) ? 'organization-ip-policy' :
+                  /resource not accessible by personal access token|resource not accessible by integration/.test(message) ? 'token-resource-access' :
+                  /personal access token.*(policy|restrict|blocked|approval|approved|prohibit)|organization.*(policy|restrict|blocked|approval)/.test(message) ? 'organization-token-policy' :
+                  /locked|conversation.*lock/.test(message) ? 'conversation-locked' :
+                  response.status === 404 ? 'resource-not-found-or-inaccessible' :
+                  response.status === 403 ? 'forbidden-unclassified' : 'unexpected-http';
+                console.error('GitHub rejection category: ' + category);
+                console.error('Expected write permission advertised: ' + (permissionAdvertised ? 'yes' : 'no'));
+                throw new Error('Report publication failed: HTTP ' + response.status);
+              }
+              const result = await response.json();
+              if (!Number.isSafeInteger(result.id)) {
+                throw new Error('Invalid comment receipt');
+              }
+              console.log('Published report comment ' + result.id);
+            }
+            publish().catch((error) => {
+              const code = error?.cause?.code;
+              const allowed = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
+              const kind = error?.name === 'TimeoutError' ? 'timeout' : allowed.includes(code) ? code : 'other';
+              console.error('Report publication failed; diagnostic: ' + kind);
+              process.exitCode = 1;
+            });
+            JS
+
+  android-maestro-qualification:
+    machine:
+      image: android:2026.05.1
+    resource_class: medium
+    environment:
+      EXPECTED_REVISION: << pipeline.git.revision >>
+    steps:
+      - run:
+          shell: /bin/bash -eo pipefail
+          name: Verify Maestro against a disposable native Android fixture
+          no_output_timeout: 10m
+          command: |
+            set -eu
+            umask 077
+            mkdir -p /tmp/mamoor-native-report
+            log="$(mktemp)"
+            trap 'rm -f "$log"' EXIT
+            set +e
+            timeout --kill-after=40s 28m bash -s \<<'BASH' 2>&1 | tee "$log"
+            set -euo pipefail
+            umask 077
+            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            test -n "$sdk"
+            emulator="$sdk/emulator/emulator"
+            adb="$sdk/platform-tools/adb"
+            avdmanager="$(command -v avdmanager)"
+            test -x "$emulator" && test -x "$adb" && test -x "$avdmanager"
+            test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+            "$emulator" -accel-check
+            echo ANDROID_ACCELERATION_READY
+            image=system-images/android-35/google_apis/x86_64
+            if ! test -f "$sdk/$image/package.xml"; then
+              echo ANDROID_SYSTEM_IMAGE_INSTALL_REQUIRED
+              sdkmanager="$(command -v sdkmanager)"
+              test -x "$sdkmanager"
+              if ! timeout --kill-after=10s 8m "$sdkmanager" --sdk_root="$sdk" --install "system-images;android-35;google_apis;x86_64" </dev/null; then
+                echo ANDROID_SYSTEM_IMAGE_INSTALL_FAILED
+                exit 1
+              fi
+            fi
+            test -f "$sdk/$image/package.xml" || { echo ANDROID_SYSTEM_IMAGE_MISSING; exit 1; }
+            echo ANDROID_SYSTEM_IMAGE_READY
+            root="$(mktemp -d)"
+            export ANDROID_USER_HOME="$root/user"
+            export ANDROID_EMULATOR_HOME="$root/user"
+            export ANDROID_AVD_HOME="$root/avd"
+            unset ADB_SERVER_SOCKET ANDROID_ADB_SERVER_PORT ANDROID_ADB_SERVER_ADDRESS
+            export ANDROID_ADB_SERVER_PORT=5037
+            mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+            pid=""
+            installed=0
+            bundle=org.mamoor.infra.maestro
+            cleanup() {
+              result=$?
+              cleanup_ok=1
+              trap - EXIT
+              if test "$installed" = 1; then
+                if timeout 20s "$adb" -s emulator-5554 uninstall "$bundle" | grep -Fx Success &&
+                   remaining="$(timeout 10s "$adb" -s emulator-5554 shell pm list packages "$bundle" | tr -d '\r')" &&
+                   test -z "$remaining"; then
+                  echo ANDROID_MAESTRO_FIXTURE_REMOVED
+                else
+                  cleanup_ok=0
+                fi
+              fi
+              if test -n "$pid"; then
+                timeout 10s "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true
+                kill "$pid" 2>/dev/null || true
+                for n in $(seq 1 10); do
+                  kill -0 "$pid" 2>/dev/null || break
+                  sleep 1
+                done
+                if kill -0 "$pid" 2>/dev/null; then
+                  kill -KILL "$pid" 2>/dev/null || true
+                  cleanup_ok=0
+                fi
+                wait "$pid" 2>/dev/null || true
+              fi
+              timeout 10s "$adb" kill-server >/dev/null 2>&1 || cleanup_ok=0
+              rm -rf -- "$root" || cleanup_ok=0
+              if test "$cleanup_ok" = 1 && test ! -e "$root" && { test -z "$pid" || ! kill -0 "$pid" 2>/dev/null; }; then
+                echo ANDROID_DISPOSABLE_CLEANUP_PASS
+              else
+                echo ANDROID_DISPOSABLE_CLEANUP_FAILED
+                result=1
+              fi
+              exit "$result"
+            }
+            trap cleanup EXIT
+            trap 'exit 124' TERM INT
+            echo ANDROID_AVD_PREPARATION
+            "$adb" start-server
+            echo ANDROID_ADB_STANDARD_PORT_READY
+            test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
+            printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
+            echo ANDROID_AVD_CREATED
+            "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
+            pid=$!
+            diagnostic() {
+              if grep -Eiq 'No space left|not enough (disk|space)' "$root/emulator.log"; then
+                echo ANDROID_EMULATOR_DIAGNOSTIC_DISK
+              elif grep -Eiq 'failed to (initialize|create).*(Vulkan|EGL|OpenGL)|GPU emulation.*failed' "$root/emulator.log"; then
+                echo ANDROID_EMULATOR_DIAGNOSTIC_GRAPHICS
+              elif grep -Eiq 'KVM.*(failed|denied)|acceleration.*(failed|not available)' "$root/emulator.log"; then
+                echo ANDROID_EMULATOR_DIAGNOSTIC_ACCELERATION
+              else
+                echo ANDROID_EMULATOR_DIAGNOSTIC_UNCLASSIFIED
+              fi
+            }
+            booted=0
+            previous=initial
+            for n in $(seq 1 70); do
+              kill -0 "$pid" || { echo ANDROID_EMULATOR_EXITED; diagnostic; exit 1; }
+              state="$(timeout 5s "$adb" -s emulator-5554 get-state 2>/dev/null || true)"
+              case "$state" in
+                device) category=CONNECTED ;;
+                offline) category=OFFLINE ;;
+                unauthorized) category=UNAUTHORIZED ;;
+                *) category=ABSENT ;;
+              esac
+              if test "$category" != "$previous" || test "$((n % 10))" = 0; then
+                echo "ANDROID_ADB_STATE_$category"
+                previous="$category"
+              fi
+              if test "$category" = CONNECTED && test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
+                booted=1
+                break
+              fi
+              sleep 4
+            done
+            test "$booted" = 1 || { echo "ANDROID_BOOT_TIMEOUT_$previous"; diagnostic; exit 1; }
+            test "$(timeout 5s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            echo ANDROID_DISPOSABLE_BOOT_PASS
+            stage=maestro-download
+            trap 'echo "ANDROID_MAESTRO_FAILED_$stage"' ERR
+            cd "$root"
+            export MAESTRO_CLI_NO_ANALYTICS=true
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 40 \
+              https://api.github.com/repos/mobile-dev-inc/Maestro/releases/tags/cli-2.6.1 -o release.json
+            python3 -c 'import json; r=json.load(open("release.json")); assert r["tag_name"]=="cli-2.6.1" and not r["draft"] and not r["prerelease"]; a=[x for x in r["assets"] if x["name"]=="maestro.zip"]; assert len(a)==1 and a[0]["digest"]=="sha256:3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b"'
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 150 \
+              https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.6.1/maestro.zip -o maestro.zip
+            printf '%s\n' '3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b  maestro.zip' | sha256sum --check
+            unzip -q maestro.zip
+            maestro="$root/maestro/bin/maestro"
+            test -x "$maestro"
+            test "$(timeout 40s "$maestro" --version)" = 2.6.1
+            echo ANDROID_MAESTRO_CLI_READY
+            stage=fixture-build
+            bt="$sdk/build-tools/35.0.0"
+            platform_jar="$sdk/platforms/android-35/android.jar"
+            test -f "$platform_jar"
+            for tool in aapt d8 zipalign apksigner; do test -x "$bt/$tool"; done
+            mkdir classes dex
+            cat > AndroidManifest.xml \<<'XML'
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.mamoor.infra.maestro">
+              <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35"/>
+              <application android:label="Mamoor Infra Probe" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                <activity android:name=".ProbeActivity" android:exported="true">
+                  <intent-filter>
+                    <action android:name="android.intent.action.MAIN"/>
+                    <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent-filter>
+                </activity>
+              </application>
+            </manifest>
+            XML
+            cat > ProbeActivity.java \<<'JAVA'
+            package org.mamoor.infra.maestro;
+            import android.app.Activity;
+            import android.os.Bundle;
+            import android.widget.Button;
+            import android.widget.LinearLayout;
+            import android.widget.TextView;
+            public class ProbeActivity extends Activity {
+              @Override public void onCreate(Bundle state) {
+                super.onCreate(state);
+                LinearLayout layout = new LinearLayout(this);
+                layout.setOrientation(LinearLayout.VERTICAL);
+                layout.setPadding(32, 96, 32, 32);
+                TextView status = new TextView(this);
+                status.setText("Mamoor probe ready");
+                Button button = new Button(this);
+                button.setText("Run synthetic check");
+                button.setAllCaps(false);
+                button.setOnClickListener(v -> status.setText("Mamoor probe passed"));
+                layout.addView(status);
+                layout.addView(button);
+                setContentView(layout);
+              }
+            }
+            JAVA
+            javac --release 8 -classpath "$platform_jar" -d classes ProbeActivity.java
+            jar cf fixture.jar -C classes .
+            "$bt/d8" --lib "$platform_jar" --min-api 23 --output dex fixture.jar
+            "$bt/aapt" package -f -M AndroidManifest.xml -I "$platform_jar" -F unsigned.apk
+            (cd dex && zip -q ../unsigned.apk classes.dex)
+            "$bt/zipalign" -f 4 unsigned.apk aligned.apk
+            keytool -genkeypair -keystore fixture.jks -storepass android -keypass android -alias fixture \
+              -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Mamoor Disposable Fixture" >/dev/null 2>&1
+            "$bt/apksigner" sign --ks fixture.jks --ks-key-alias fixture --ks-pass pass:android \
+              --key-pass pass:android --out fixture.apk aligned.apk
+            "$bt/apksigner" verify fixture.apk
+            echo ANDROID_MAESTRO_FIXTURE_BUILD_PASS
+            stage=fixture-install
+            installed=1
+            timeout 45s "$adb" -s emulator-5554 install fixture.apk | grep -Fx Success
+            echo ANDROID_MAESTRO_FIXTURE_INSTALL_PASS
+            cat > flow.yaml \<<'FLOW'
+            appId: org.mamoor.infra.maestro
+            name: Mamoor synthetic interaction
+            ---
+            - launchApp
+            - assertVisible: Mamoor probe ready
+            - tapOn: Run synthetic check
+            - assertVisible: Mamoor probe passed
+            FLOW
+            stage=flow
+            timeout --kill-after=10s 4m "$maestro" --device emulator-5554 test \
+              --format junit --output "$root/report.xml" --debug-output "$root/debug" "$root/flow.yaml" >"$root/maestro-run.log" 2>&1
+            stage=junit
+            python3 -c 'import xml.etree.ElementTree as E; r=E.parse("report.xml").getroot(); cases=list(r.iter("testcase")); assert len(cases)==1; assert not any(c.find(k) is not None for c in cases for k in ("failure","error","skipped")); assert not any(int(s.get(k,"0")) for s in r.iter("testsuite") for k in ("failures","errors","skipped"))'
+            echo ANDROID_MAESTRO_SYNTHETIC_UI_PASS
+            BASH
+            statuses=("${PIPESTATUS[@]}")
+            rc="${statuses[0]}"
+            set -e
+            if [ "${statuses[1]}" -ne 0 ]; then rc=1; fi
+            stage=failed-setup
+            if [ "$rc" -eq 0 ] && grep -Fxq 'ANDROID_MAESTRO_SYNTHETIC_UI_PASS' "$log" && grep -Fxq 'ANDROID_MAESTRO_FIXTURE_REMOVED' "$log" && grep -Fxq 'ANDROID_DISPOSABLE_CLEANUP_PASS' "$log"; then
+              stage=qualified
+            else
+              if [ "$rc" -eq 0 ]; then rc=1; fi
+              if grep -Eq '^ANDROID_(DISPOSABLE_CLEANUP_FAILED|MAESTRO_(FIXTURE_CLEANUP_FAILED|FILES_CLEANUP_FAILED))$' "$log"; then
+                stage=failed-cleanup
+              elif grep -Fxq 'ANDROID_MAESTRO_FIXTURE_INSTALL_PASS' "$log"; then
+                stage=failed-ui
+              elif grep -Fxq 'ANDROID_MAESTRO_FIXTURE_BUILD_PASS' "$log"; then
+                stage=failed-install
+              elif grep -Fxq 'ANDROID_MAESTRO_CLI_READY' "$log"; then
+                stage=failed-build
+              elif grep -Fxq 'ANDROID_DISPOSABLE_BOOT_PASS' "$log"; then
+                stage=failed-cli
+              elif grep -Fxq 'ANDROID_AVD_CREATED' "$log"; then
+                stage=failed-boot
+              fi
+            fi
+            [[ "$EXPECTED_REVISION" =~ ^[a-f0-9]{40}$ ]]
+            printf '%s\n' "$EXPECTED_REVISION" 'android' "$stage" "$rc" > /tmp/mamoor-native-report/android.txt
+            printf 'NATIVE_REPORT_CAPTURED platform=android stage=%s exit=%s\n' "$stage" "$rc"
+      - persist_to_workspace:
+          root: /tmp/mamoor-native-report
+          paths:
+            - android.txt
+      - run:
+          name: Preserve actual native test result
+          command: |
+            set -eu
+            exit "$(sed -n '4p' /tmp/mamoor-native-report/android.txt)"
+
   ios-maestro-qualification:
     macos:
       xcode: 27.1.0
     resource_class: m4pro.medium
+    environment:
+      EXPECTED_REVISION: << pipeline.git.revision >>
     steps:
       - run:
+          shell: /bin/bash -eo pipefail
           name: Verify Maestro against a disposable native iOS fixture
           no_output_timeout: 6m
           command: |
-            python3 -u - \<<'PY'
+            set -eu
+            umask 077
+            mkdir -p /tmp/mamoor-native-report
+            log="$(mktemp)"
+            trap 'rm -f "$log"' EXIT
+            set +e
+            python3 -u - \<<'PY' 2>&1 | tee "$log"
             import hashlib
             import json
             import os
@@ -25,12 +483,12 @@ jobs:
             import re
             import subprocess
             import uuid
-
+            
             SWIFT_SOURCE = "import SwiftUI\n@main\nstruct ProbeApp: App {\n    @State private var passed = false\n    var body: some Scene {\n        WindowGroup {\n            VStack(spacing: 24) {\n                Text(passed ? \"Mamoor probe passed\" : \"Mamoor probe ready\")\n                Button(\"Run synthetic check\") { passed = true }\n                    .buttonStyle(.borderedProminent)\n            }.padding()\n        }\n    }\n}\n"
             FLOW_SOURCE = "appId: org.mamoor.infra.maestro\nname: Mamoor synthetic interaction\n---\n- launchApp\n- assertVisible: Mamoor probe ready\n- tapOn: Run synthetic check\n- assertVisible: Mamoor probe passed\n"
-
+            
             deadline = time.monotonic() + 14 * 60
-
+            
             def call(*args, seconds=20):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -39,14 +497,14 @@ jobs:
                     list(args), check=True, timeout=min(seconds, remaining),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
                 ).stdout
-
+            
             def inventory(kind):
                 return json.loads(call("xcrun", "simctl", "list", kind, "-j"))
-
+            
             def owned_devices(device_id):
                 return [d for devices in inventory("devices")["devices"].values()
                         for d in devices if d["udid"] == device_id]
-
+            
             def main():
                 global deadline
                 device = None
@@ -229,14 +687,257 @@ jobs:
                         print("IOS_MAESTRO_FILES_CLEANUP_FAILED")
                         result = 1
                 return result
-
+            
             raise SystemExit(main())
             PY
+            statuses=("${PIPESTATUS[@]}")
+            rc="${statuses[0]}"
+            set -e
+            if [ "${statuses[1]}" -ne 0 ]; then rc=1; fi
+            stage=failed-setup
+            if [ "$rc" -eq 0 ] && grep -Fxq 'IOS_MAESTRO_SYNTHETIC_UI_PASS' "$log" && grep -Fxq 'IOS_MAESTRO_FIXTURE_REMOVED' "$log" && grep -Fxq 'IOS_DISPOSABLE_CLEANUP_PASS' "$log" && grep -Fxq 'IOS_MAESTRO_FILES_CLEANUP_PASS' "$log"; then
+              stage=qualified
+            else
+              if [ "$rc" -eq 0 ]; then rc=1; fi
+              if grep -Eq '^IOS_(DISPOSABLE_CLEANUP_FAILED|MAESTRO_(FIXTURE_CLEANUP_FAILED|FILES_CLEANUP_FAILED))$' "$log"; then
+                stage=failed-cleanup
+              elif grep -Fxq 'IOS_MAESTRO_FIXTURE_INSTALL_PASS' "$log"; then
+                stage=failed-ui
+              elif grep -Fxq 'IOS_MAESTRO_FIXTURE_BUILD_PASS' "$log"; then
+                stage=failed-install
+              elif grep -Fxq 'IOS_MAESTRO_CLI_READY' "$log"; then
+                stage=failed-build
+              elif grep -Fxq 'IOS_DISPOSABLE_BOOT_PASS' "$log"; then
+                stage=failed-cli
+              elif grep -Fxq 'IOS_DISPOSABLE_CREATED' "$log"; then
+                stage=failed-boot
+              fi
+            fi
+            [[ "$EXPECTED_REVISION" =~ ^[a-f0-9]{40}$ ]]
+            printf '%s\n' "$EXPECTED_REVISION" 'ios' "$stage" "$rc" > /tmp/mamoor-native-report/ios.txt
+            printf 'NATIVE_REPORT_CAPTURED platform=ios stage=%s exit=%s\n' "$stage" "$rc"
+      - persist_to_workspace:
+          root: /tmp/mamoor-native-report
+          paths:
+            - ios.txt
+      - run:
+          name: Preserve actual native test result
+          command: |
+            set -eu
+            exit "$(sed -n '4p' /tmp/mamoor-native-report/ios.txt)"
+
+  validate-native-reports:
+    docker:
+      - image: cimg/node:24.22.0
+    resource_class: small
+    environment:
+      EXPECTED_REVISION: << pipeline.git.revision >>
+    steps:
+      - attach_workspace:
+          at: /tmp/mamoor-native-report
+      - run:
+          name: Validate both fixed native reports without credentials
+          command: |
+            node \<<'JS'
+            const fs = require('node:fs');
+            const revision = process.env.EXPECTED_REVISION;
+            if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
+            const root = '/tmp/mamoor-native-report/';
+            const stages = new Set(['qualified','failed-setup','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const results = ['android','ios'].map(platform => {
+              const file = root + platform + '.txt';
+              const stat = fs.lstatSync(file);
+              if (!stat.isFile() || stat.size > 180) throw new Error('Invalid report file');
+              const data = fs.readFileSync(file,'utf8').split('\n');
+              if (data.length !== 5 || data[4] !== '' || data[0] !== revision || data[1] !== platform || !stages.has(data[2]) || !/^(0|[1-9][0-9]{0,2})$/.test(data[3])) throw new Error('Invalid report fields');
+              const code = Number(data[3]);
+              if (code > 255 || (code === 0) !== (data[2] === 'qualified')) throw new Error('Invalid report outcome');
+              return {platform,stage:data[2],code};
+            });
+            console.log('NATIVE_REPORTS_VALIDATED ' + revision);
+            JS
+
+  publish-native-report:
+    docker:
+      - image: cimg/node:24.22.0
+    resource_class: small
+    environment:
+      EXPECTED_REVISION: << pipeline.git.revision >>
+    steps:
+      - attach_workspace:
+          at: /tmp/mamoor-native-report
+      - run:
+          name: Publish verified native report to PR 12
+          command: |
+            node \<<'JS'
+            const fs = require('node:fs');
+            const revision = process.env.EXPECTED_REVISION;
+            if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
+            const root = '/tmp/mamoor-native-report/';
+            const stages = new Set(['qualified','failed-setup','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const results = ['android','ios'].map(platform => {
+              const file = root + platform + '.txt';
+              const stat = fs.lstatSync(file);
+              if (!stat.isFile() || stat.size > 180) throw new Error('Invalid report file');
+              const data = fs.readFileSync(file,'utf8').split('\n');
+              if (data.length !== 5 || data[4] !== '' || data[0] !== revision || data[1] !== platform || !stages.has(data[2]) || !/^(0|[1-9][0-9]{0,2})$/.test(data[3])) throw new Error('Invalid report fields');
+              const code = Number(data[3]);
+              if (code > 255 || (code === 0) !== (data[2] === 'qualified')) throw new Error('Invalid report outcome');
+              return {platform,stage:data[2],code};
+            });
+            const token = process.env.GITHUB_REPORT_TOKEN;
+            if (!token) throw new Error('Reporting context unavailable');
+            const body = [
+              '## Mamoor TEST-ENV-001 — native qualification report',
+              '',
+              'Commit: ' + revision,
+              ...results.map(r => r.platform.toUpperCase() + ' — ' + (r.code === 0 ? 'PASS' : 'FAIL') + ' — ' + r.stage + ' (exit ' + r.code + ')'),
+              'Validated synthetic fixture results only. No product UI acceptance.'
+            ].join('\n');
+            async function publish() {
+              const response = await fetch(
+                'https://api.github.com/repos/Musnad-Tech-Official/mamoor/issues/12/comments',
+                {
+                  method: 'POST',
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(20000),
+                  headers: {
+                    Authorization: 'Bearer ' + token,
+                    Accept: 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({ body }),
+                }
+              );
+              console.log('GitHub API status: ' + response.status);
+              if (response.status !== 201) {
+                // Only fixed categories are logged; never print response text or headers.
+                let message = '';
+                try {
+                  const errorBody = await response.json();
+                  if (typeof errorBody?.message === 'string') {
+                    message = errorBody.message.toLowerCase();
+                  }
+                } catch {}
+                const permissions = response.headers.get('x-accepted-github-permissions') || '';
+                const permissionAdvertised = /(?:issues|pull_requests)=write/.test(permissions);
+                const category =
+                  response.status === 401 ? 'authentication' :
+                  response.headers.get('x-ratelimit-remaining') === '0' ? 'primary-rate-limit' :
+                  response.headers.has('retry-after') || /secondary rate limit|abuse detection/.test(message) ? 'secondary-rate-limit' :
+                  response.headers.has('x-github-sso') || /saml|single sign-on/.test(message) ? 'organization-sso' :
+                  /ip allow list|ip allowlist|ip address.*not allowed/.test(message) ? 'organization-ip-policy' :
+                  /resource not accessible by personal access token|resource not accessible by integration/.test(message) ? 'token-resource-access' :
+                  /personal access token.*(policy|restrict|blocked|approval|approved|prohibit)|organization.*(policy|restrict|blocked|approval)/.test(message) ? 'organization-token-policy' :
+                  /locked|conversation.*lock/.test(message) ? 'conversation-locked' :
+                  response.status === 404 ? 'resource-not-found-or-inaccessible' :
+                  response.status === 403 ? 'forbidden-unclassified' : 'unexpected-http';
+                console.error('GitHub rejection category: ' + category);
+                console.error('Expected write permission advertised: ' + (permissionAdvertised ? 'yes' : 'no'));
+                throw new Error('Report publication failed: HTTP ' + response.status);
+              }
+              const result = await response.json();
+              if (!Number.isSafeInteger(result.id)) {
+                throw new Error('Invalid comment receipt');
+              }
+              console.log('Published report comment ' + result.id);
+            }
+            publish().catch((error) => {
+              const code = error?.cause?.code;
+              const allowed = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
+              const kind = error?.name === 'TimeoutError' ? 'timeout' : allowed.includes(code) ? code : 'other';
+              console.error('Report publication failed; diagnostic: ' + kind);
+              process.exitCode = 1;
+            });
+            JS
 
 workflows:
-  infrastructure-ios-maestro:
+  infrastructure-report-smoke:
+    when: << pipeline.parameters.run_generic_report_smoke >>
     jobs:
+      - verify-smoke:
+          name: verify-pass
+          scenario: pass
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - verify-smoke:
+          name: verify-expected-failure
+          scenario: expected-failure
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - validate-report:
+          name: validate-pass-report
+          scenario: pass
+          requires:
+            - verify-pass:
+                - success
+                - failed
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - validate-report:
+          name: validate-failure-report
+          scenario: expected-failure
+          requires:
+            - verify-expected-failure:
+                - success
+                - failed
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - publish-smoke-report:
+          context: MAMOOR_CI_REPORT
+          requires:
+            - validate-pass-report
+            - validate-failure-report
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+  infrastructure-native-qualification:
+    when: << pipeline.parameters.run_native_qualification >>
+    jobs:
+      - android-maestro-qualification:
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
       - ios-maestro-qualification:
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - validate-native-reports:
+          requires:
+            - android-maestro-qualification:
+                - success
+                - failed
+            - ios-maestro-qualification:
+                - success
+                - failed
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - publish-native-report:
+          context: MAMOOR_CI_REPORT
+          requires:
+            - validate-native-reports
           filters:
             branches:
               only: infra/test-env-001
