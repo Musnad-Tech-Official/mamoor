@@ -1,0 +1,9 @@
+name: Diagnostic create probe
+on: workflow_dispatch
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo 'Workflow creation probe'
