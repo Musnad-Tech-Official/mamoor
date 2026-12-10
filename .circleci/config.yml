@@ -1,228 +1,227 @@
-# TEST-ENV-001: isolated Android Maestro fixture, not product UI acceptance.
-# Prior generic and both executor readiness proofs are retained in Git history.
+# TEST-ENV-001: isolated iOS Maestro fixture, not product UI acceptance.
+# Prior Android Maestro, both executor and generic report qualification retained in Git history.
 version: 2.1
 
 jobs:
-  android-maestro-qualification:
-    machine:
-      image: android:2026.05.1
-    resource_class: medium
+  ios-maestro-qualification:
+    macos:
+      xcode: 27.1.0
+    resource_class: m4pro.medium
     steps:
       - run:
-          name: Verify Maestro against a disposable native Android fixture
-          no_output_timeout: 10m
+          name: Verify Maestro against a disposable native iOS fixture
+          no_output_timeout: 6m
           command: |
-            timeout --kill-after=40s 28m bash -s \<<'BASH'
-            set -euo pipefail
-            umask 077
-            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-            test -n "$sdk"
-            emulator="$sdk/emulator/emulator"
-            adb="$sdk/platform-tools/adb"
-            avdmanager="$(command -v avdmanager)"
-            test -x "$emulator" && test -x "$adb" && test -x "$avdmanager"
-            test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
-            "$emulator" -accel-check
-            echo ANDROID_ACCELERATION_READY
-            image=system-images/android-35/google_apis/x86_64
-            if ! test -f "$sdk/$image/package.xml"; then
-              echo ANDROID_SYSTEM_IMAGE_INSTALL_REQUIRED
-              sdkmanager="$(command -v sdkmanager)"
-              test -x "$sdkmanager"
-              if ! timeout --kill-after=10s 8m "$sdkmanager" --sdk_root="$sdk" --install "system-images;android-35;google_apis;x86_64" </dev/null; then
-                echo ANDROID_SYSTEM_IMAGE_INSTALL_FAILED
-                exit 1
-              fi
-            fi
-            test -f "$sdk/$image/package.xml" || { echo ANDROID_SYSTEM_IMAGE_MISSING; exit 1; }
-            echo ANDROID_SYSTEM_IMAGE_READY
-            root="$(mktemp -d)"
-            export ANDROID_USER_HOME="$root/user"
-            export ANDROID_EMULATOR_HOME="$root/user"
-            export ANDROID_AVD_HOME="$root/avd"
-            unset ADB_SERVER_SOCKET ANDROID_ADB_SERVER_PORT ANDROID_ADB_SERVER_ADDRESS
-            export ANDROID_ADB_SERVER_PORT=5037
-            mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
-            pid=""
-            installed=0
-            bundle=org.mamoor.infra.maestro
-            cleanup() {
-              result=$?
-              cleanup_ok=1
-              trap - EXIT
-              if test "$installed" = 1; then
-                if timeout 20s "$adb" -s emulator-5554 uninstall "$bundle" | grep -Fx Success &&
-                   remaining="$(timeout 10s "$adb" -s emulator-5554 shell pm list packages "$bundle" | tr -d '\r')" &&
-                   test -z "$remaining"; then
-                  echo ANDROID_MAESTRO_FIXTURE_REMOVED
-                else
-                  cleanup_ok=0
-                fi
-              fi
-              if test -n "$pid"; then
-                timeout 10s "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true
-                kill "$pid" 2>/dev/null || true
-                for n in $(seq 1 10); do
-                  kill -0 "$pid" 2>/dev/null || break
-                  sleep 1
-                done
-                if kill -0 "$pid" 2>/dev/null; then
-                  kill -KILL "$pid" 2>/dev/null || true
-                  cleanup_ok=0
-                fi
-                wait "$pid" 2>/dev/null || true
-              fi
-              timeout 10s "$adb" kill-server >/dev/null 2>&1 || cleanup_ok=0
-              rm -rf -- "$root" || cleanup_ok=0
-              if test "$cleanup_ok" = 1 && test ! -e "$root" && { test -z "$pid" || ! kill -0 "$pid" 2>/dev/null; }; then
-                echo ANDROID_DISPOSABLE_CLEANUP_PASS
-              else
-                echo ANDROID_DISPOSABLE_CLEANUP_FAILED
-                result=1
-              fi
-              exit "$result"
-            }
-            trap cleanup EXIT
-            trap 'exit 124' TERM INT
-            echo ANDROID_AVD_PREPARATION
-            "$adb" start-server
-            echo ANDROID_ADB_STANDARD_PORT_READY
-            test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
-            printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
-            echo ANDROID_AVD_CREATED
-            "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
-            pid=$!
-            diagnostic() {
-              if grep -Eiq 'No space left|not enough (disk|space)' "$root/emulator.log"; then
-                echo ANDROID_EMULATOR_DIAGNOSTIC_DISK
-              elif grep -Eiq 'failed to (initialize|create).*(Vulkan|EGL|OpenGL)|GPU emulation.*failed' "$root/emulator.log"; then
-                echo ANDROID_EMULATOR_DIAGNOSTIC_GRAPHICS
-              elif grep -Eiq 'KVM.*(failed|denied)|acceleration.*(failed|not available)' "$root/emulator.log"; then
-                echo ANDROID_EMULATOR_DIAGNOSTIC_ACCELERATION
-              else
-                echo ANDROID_EMULATOR_DIAGNOSTIC_UNCLASSIFIED
-              fi
-            }
-            booted=0
-            previous=initial
-            for n in $(seq 1 70); do
-              kill -0 "$pid" || { echo ANDROID_EMULATOR_EXITED; diagnostic; exit 1; }
-              state="$(timeout 5s "$adb" -s emulator-5554 get-state 2>/dev/null || true)"
-              case "$state" in
-                device) category=CONNECTED ;;
-                offline) category=OFFLINE ;;
-                unauthorized) category=UNAUTHORIZED ;;
-                *) category=ABSENT ;;
-              esac
-              if test "$category" != "$previous" || test "$((n % 10))" = 0; then
-                echo "ANDROID_ADB_STATE_$category"
-                previous="$category"
-              fi
-              if test "$category" = CONNECTED && test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
-                booted=1
-                break
-              fi
-              sleep 4
-            done
-            test "$booted" = 1 || { echo "ANDROID_BOOT_TIMEOUT_$previous"; diagnostic; exit 1; }
-            test "$(timeout 5s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-            echo ANDROID_DISPOSABLE_BOOT_PASS
-            stage=maestro-download
-            trap 'echo "ANDROID_MAESTRO_FAILED_$stage"' ERR
-            cd "$root"
-            export MAESTRO_CLI_NO_ANALYTICS=true
-            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 40 \
-              https://api.github.com/repos/mobile-dev-inc/Maestro/releases/tags/cli-2.6.1 -o release.json
-            python3 -c 'import json; r=json.load(open("release.json")); assert r["tag_name"]=="cli-2.6.1" and not r["draft"] and not r["prerelease"]; a=[x for x in r["assets"] if x["name"]=="maestro.zip"]; assert len(a)==1 and a[0]["digest"]=="sha256:3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b"'
-            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 150 \
-              https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.6.1/maestro.zip -o maestro.zip
-            printf '%s\n' '3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b  maestro.zip' | sha256sum --check
-            unzip -q maestro.zip
-            maestro="$root/maestro/bin/maestro"
-            test -x "$maestro"
-            test "$(timeout 40s "$maestro" --version)" = 2.6.1
-            echo ANDROID_MAESTRO_CLI_READY
-            stage=fixture-build
-            bt="$sdk/build-tools/35.0.0"
-            platform_jar="$sdk/platforms/android-35/android.jar"
-            test -f "$platform_jar"
-            for tool in aapt d8 zipalign apksigner; do test -x "$bt/$tool"; done
-            mkdir classes dex
-            cat > AndroidManifest.xml \<<'XML'
-            <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.mamoor.infra.maestro">
-              <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35"/>
-              <application android:label="Mamoor Infra Probe" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                <activity android:name=".ProbeActivity" android:exported="true">
-                  <intent-filter>
-                    <action android:name="android.intent.action.MAIN"/>
-                    <category android:name="android.intent.category.LAUNCHER"/>
-                  </intent-filter>
-                </activity>
-              </application>
-            </manifest>
-            XML
-            cat > ProbeActivity.java \<<'JAVA'
-            package org.mamoor.infra.maestro;
-            import android.app.Activity;
-            import android.os.Bundle;
-            import android.widget.Button;
-            import android.widget.LinearLayout;
-            import android.widget.TextView;
-            public class ProbeActivity extends Activity {
-              @Override public void onCreate(Bundle state) {
-                super.onCreate(state);
-                LinearLayout layout = new LinearLayout(this);
-                layout.setOrientation(LinearLayout.VERTICAL);
-                layout.setPadding(32, 96, 32, 32);
-                TextView status = new TextView(this);
-                status.setText("Mamoor probe ready");
-                Button button = new Button(this);
-                button.setText("Run synthetic check");
-                button.setAllCaps(false);
-                button.setOnClickListener(v -> status.setText("Mamoor probe passed"));
-                layout.addView(status);
-                layout.addView(button);
-                setContentView(layout);
-              }
-            }
-            JAVA
-            javac --release 8 -classpath "$platform_jar" -d classes ProbeActivity.java
-            jar cf fixture.jar -C classes .
-            "$bt/d8" --lib "$platform_jar" --min-api 23 --output dex fixture.jar
-            "$bt/aapt" package -f -M AndroidManifest.xml -I "$platform_jar" -F unsigned.apk
-            (cd dex && zip -q ../unsigned.apk classes.dex)
-            "$bt/zipalign" -f 4 unsigned.apk aligned.apk
-            keytool -genkeypair -keystore fixture.jks -storepass android -keypass android -alias fixture \
-              -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Mamoor Disposable Fixture" >/dev/null 2>&1
-            "$bt/apksigner" sign --ks fixture.jks --ks-key-alias fixture --ks-pass pass:android \
-              --key-pass pass:android --out fixture.apk aligned.apk
-            "$bt/apksigner" verify fixture.apk
-            echo ANDROID_MAESTRO_FIXTURE_BUILD_PASS
-            stage=fixture-install
-            installed=1
-            timeout 45s "$adb" -s emulator-5554 install fixture.apk | grep -Fx Success
-            echo ANDROID_MAESTRO_FIXTURE_INSTALL_PASS
-            cat > flow.yaml \<<'FLOW'
-            appId: org.mamoor.infra.maestro
-            name: Mamoor synthetic interaction
-            ---
-            - launchApp
-            - assertVisible: Mamoor probe ready
-            - tapOn: Run synthetic check
-            - assertVisible: Mamoor probe passed
-            FLOW
-            stage=flow
-            timeout --kill-after=10s 4m "$maestro" --device emulator-5554 test \
-              --format junit --output "$root/report.xml" --debug-output "$root/debug" "$root/flow.yaml" >"$root/maestro-run.log" 2>&1
-            stage=junit
-            python3 -c 'import xml.etree.ElementTree as E; r=E.parse("report.xml").getroot(); cases=list(r.iter("testcase")); assert len(cases)==1; assert not any(c.find(k) is not None for c in cases for k in ("failure","error","skipped")); assert not any(int(s.get(k,"0")) for s in r.iter("testsuite") for k in ("failures","errors","skipped"))'
-            echo ANDROID_MAESTRO_SYNTHETIC_UI_PASS
-            BASH
+            python3 -u - \<<'PY'
+            import hashlib
+            import json
+            import os
+            import pathlib
+            import plistlib
+            import shutil
+            import tempfile
+            import xml.etree.ElementTree as ET
+            import re
+            import subprocess
+            import uuid
+
+            SWIFT_SOURCE = "import SwiftUI\n@main\nstruct ProbeApp: App {\n    @State private var passed = false\n    var body: some Scene {\n        WindowGroup {\n            VStack(spacing: 24) {\n                Text(passed ? \"Mamoor probe passed\" : \"Mamoor probe ready\")\n                Button(\"Run synthetic check\") { passed = true }\n                    .buttonStyle(.borderedProminent)\n            }.padding()\n        }\n    }\n}\n"
+            FLOW_SOURCE = "appId: org.mamoor.infra.maestro\nname: Mamoor synthetic interaction\n---\n- launchApp\n- assertVisible: Mamoor probe ready\n- tapOn: Run synthetic check\n- assertVisible: Mamoor probe passed\n"
+
+            def call(*args, seconds=20):
+                return subprocess.run(
+                    list(args), check=True, timeout=seconds,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                ).stdout
+
+            def inventory(kind):
+                return json.loads(call("xcrun", "simctl", "list", kind, "-j"))
+
+            def owned_devices(device_id):
+                return [d for devices in inventory("devices")["devices"].values()
+                        for d in devices if d["udid"] == device_id]
+
+            def main():
+                device = None
+                root = None
+                bundle = "org.mamoor.infra.maestro"
+                installed = False
+                name = "MamoorInfra-" + uuid.uuid4().hex
+                stage = "XCODE"
+                result = 1
+                try:
+                    version = call("xcodebuild", "-version")
+                    if not re.search(r"^Xcode 27\.1(?:\.0)?$", version, re.M):
+                        raise ValueError("unexpected Xcode")
+                    print("IOS_XCODE_READY")
+                    stage = "RUNTIME"
+                    runtimes = [r for r in inventory("runtimes")["runtimes"]
+                                if r.get("isAvailable") and
+                                r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")]
+                    runtime = max(runtimes, key=lambda r: tuple(map(int, r["version"].split("."))))
+                    phones = [d for d in inventory("devicetypes")["devicetypes"]
+                              if d.get("productFamily") == "iPhone" or d["name"].startswith("iPhone ")]
+                    compatible = {d["identifier"] for d in runtime.get("supportedDeviceTypes", [])}
+                    phones = [d for d in phones if d["identifier"] in compatible]
+                    if not phones:
+                        raise ValueError("no compatible iPhone")
+                    phone = phones[-1]
+                    print("IOS_RUNTIME_READY")
+                    stage = "CREATE"
+                    device = call("xcrun", "simctl", "create", name, phone["identifier"],
+                                  runtime["identifier"], seconds=45).strip()
+                    uuid.UUID(device)
+                    print("IOS_DISPOSABLE_CREATED")
+                    stage = "BOOT"
+                    call("xcrun", "simctl", "boot", device, seconds=45)
+                    print("IOS_BOOT_REQUESTED")
+                    call("xcrun", "simctl", "bootstatus", device, "-b", seconds=180)
+                    observed = owned_devices(device)
+                    if len(observed) != 1 or observed[0]["state"] != "Booted":
+                        raise ValueError("not booted")
+                    print("IOS_DISPOSABLE_BOOT_PASS")
+                    stage = "JAVA"
+                    home = call("/usr/libexec/java_home", "-v", "17+").strip()
+                    java = pathlib.Path(home) / "bin" / "java"
+                    if not java.is_file():
+                        raise ValueError("Java missing")
+                    java_version = subprocess.run(
+                        [str(java), "-version"], check=True, timeout=20,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                    ).stdout
+                    match = re.search(r'version "(\d+)', java_version)
+                    if not match or int(match.group(1)) < 17:
+                        raise ValueError("Java version")
+                    os.environ["JAVA_HOME"] = home
+                    os.environ["MAESTRO_CLI_NO_ANALYTICS"] = "1"
+                    root = pathlib.Path(tempfile.mkdtemp(prefix="mamoor-ios-maestro-"))
+                    os.chmod(root, 0o700)
+                    stage = "MAESTRO_DOWNLOAD"
+                    digest = "3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b"
+                    release = root / "release.json"
+                    archive = root / "maestro.zip"
+                    call("curl", "--proto", "=https", "--proto-redir", "=https", "--fail",
+                         "--silent", "--show-error", "--location", "--max-time", "40",
+                         "https://api.github.com/repos/mobile-dev-inc/Maestro/releases/tags/cli-2.6.1",
+                         "-o", str(release), seconds=45)
+                    metadata = json.loads(release.read_text())
+                    assets = [a for a in metadata["assets"] if a["name"] == "maestro.zip"]
+                    if (metadata["tag_name"] != "cli-2.6.1" or metadata["draft"] or metadata["prerelease"]
+                            or len(assets) != 1 or assets[0]["digest"] != "sha256:" + digest):
+                        raise ValueError("release metadata")
+                    call("curl", "--proto", "=https", "--proto-redir", "=https", "--fail",
+                         "--silent", "--show-error", "--location", "--max-time", "150",
+                         "https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.6.1/maestro.zip",
+                         "-o", str(archive), seconds=155)
+                    with archive.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                            raise ValueError("archive digest")
+                    call("unzip", "-q", str(archive), "-d", str(root), seconds=60)
+                    maestro = str(root / "maestro" / "bin" / "maestro")
+                    if call(maestro, "--version", seconds=40).strip() != "2.6.1":
+                        raise ValueError("CLI version")
+                    print("IOS_MAESTRO_CLI_READY")
+                    stage = "FIXTURE_BUILD"
+                    if call("uname", "-m").strip() != "arm64":
+                        raise ValueError("architecture")
+                    app = root / "Probe.app"
+                    app.mkdir()
+                    source = root / "Probe.swift"
+                    source.write_text(SWIFT_SOURCE)
+                    with (app / "Info.plist").open("wb") as stream:
+                        plistlib.dump({
+                            "CFBundleIdentifier": bundle,
+                            "CFBundleExecutable": "Probe",
+                            "CFBundleName": "Mamoor Infra Probe",
+                            "CFBundleDisplayName": "Mamoor Infra Probe",
+                            "CFBundlePackageType": "APPL",
+                            "CFBundleVersion": "1",
+                            "CFBundleShortVersionString": "1.0",
+                            "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+                            "MinimumOSVersion": "17.0",
+                            "UIDeviceFamily": [1],
+                            "UILaunchScreen": {}
+                        }, stream)
+                    sdk = call("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").strip()
+                    call("xcrun", "--sdk", "iphonesimulator", "swiftc",
+                         "-parse-as-library", "-target", "arm64-apple-ios17.0-simulator",
+                         "-sdk", sdk, str(source), "-o", str(app / "Probe"), seconds=100)
+                    call("codesign", "--force", "--sign", "-", "--timestamp=none", str(app), seconds=25)
+                    call("codesign", "--verify", "--strict", str(app), seconds=20)
+                    print("IOS_MAESTRO_FIXTURE_BUILD_PASS")
+                    stage = "FIXTURE_INSTALL"
+                    call("xcrun", "simctl", "install", device, str(app), seconds=45)
+                    installed = True
+                    if bundle not in call("xcrun", "simctl", "listapps", device, seconds=20):
+                        raise ValueError("fixture not installed")
+                    print("IOS_MAESTRO_FIXTURE_INSTALL_PASS")
+                    stage = "FLOW"
+                    flow = root / "flow.yaml"
+                    flow.write_text(FLOW_SOURCE)
+                    report = root / "report.xml"
+                    call(maestro, "--device", device, "test", "--format", "junit",
+                         "--output", str(report), "--debug-output", str(root / "debug"),
+                         str(flow), seconds=240)
+                    stage = "JUNIT"
+                    xml = ET.parse(report).getroot()
+                    cases = list(xml.iter("testcase"))
+                    if len(cases) != 1 or any(c.find(k) is not None for c in cases
+                                              for k in ("failure", "error", "skipped")):
+                        raise ValueError("JUnit test case")
+                    if any(int(s.get(k, "0")) for s in xml.iter("testsuite")
+                           for k in ("failures", "errors", "skipped")):
+                        raise ValueError("JUnit suite")
+                    print("IOS_MAESTRO_SYNTHETIC_UI_PASS")
+                    result = 0
+                except Exception as exc:
+                    print("IOS_MAESTRO_FAILED_" + stage + "_" +
+                          ("TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "ERROR"))
+                finally:
+                    try:
+                        # Recover only the unique simulator created by this job, even after create timeout.
+                        matches = [d for devices in inventory("devices")["devices"].values()
+                                   for d in devices if d["name"] == name]
+                        if len(matches) > 1:
+                            raise ValueError("ambiguous ownership")
+                        if matches:
+                            target = matches[0]["udid"]
+                            uuid.UUID(target)
+                            if installed:
+                                try:
+                                    call("xcrun", "simctl", "uninstall", target, bundle, seconds=30)
+                                    if bundle in call("xcrun", "simctl", "listapps", target, seconds=20):
+                                        raise ValueError("fixture remains")
+                                    print("IOS_MAESTRO_FIXTURE_REMOVED")
+                                except Exception:
+                                    print("IOS_MAESTRO_FIXTURE_CLEANUP_FAILED")
+                                    result = 1
+                            if matches[0]["state"] != "Shutdown":
+                                call("xcrun", "simctl", "shutdown", target, seconds=35)
+                            call("xcrun", "simctl", "delete", target, seconds=25)
+                            if owned_devices(target):
+                                raise ValueError("device remains")
+                        print("IOS_DISPOSABLE_CLEANUP_PASS")
+                    except Exception:
+                        print("IOS_DISPOSABLE_CLEANUP_FAILED")
+                        result = 1
+                    try:
+                        if root is not None:
+                            shutil.rmtree(root)
+                            if root.exists():
+                                raise ValueError("temporary directory remains")
+                        print("IOS_MAESTRO_FILES_CLEANUP_PASS")
+                    except Exception:
+                        print("IOS_MAESTRO_FILES_CLEANUP_FAILED")
+                        result = 1
+                return result
+
+            raise SystemExit(main())
+            PY
 
 workflows:
-  infrastructure-android-maestro:
+  infrastructure-ios-maestro:
     jobs:
-      - android-maestro-qualification:
+      - ios-maestro-qualification:
           filters:
             branches:
               only: infra/test-env-001
