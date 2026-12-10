@@ -63,8 +63,14 @@ jobs:
           }
           trap cleanup EXIT
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
+          if [[ ! -c /dev/kvm ]]; then
+            echo 'ANDROID_KVM_DEVICE_MISSING'
+            exit 1
+          fi
+          stat -c 'kvm owner=%U group=%G mode=%a' /dev/kvm
+          id
           if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-            echo 'ANDROID_KVM_UNAVAILABLE'
+            echo 'ANDROID_KVM_DEVICE_ACCESS_DENIED'
             exit 1
           fi
           packages=()
@@ -114,7 +120,6 @@ jobs:
           exit 1
 
   ios:
-    needs: android
     runs-on: macos-15
     timeout-minutes: 12
     steps:
