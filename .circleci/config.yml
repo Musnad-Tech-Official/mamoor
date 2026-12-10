@@ -5,6 +5,9 @@ version: 2.1
 parameters:
   run_native_qualification:
     type: boolean
+    default: false
+  run_android_qualification:
+    type: boolean
     default: true
   run_generic_report_smoke:
     type: boolean
@@ -209,6 +212,8 @@ jobs:
             mkdir -p /tmp/mamoor-native-report
             log="$(mktemp)"
             trap 'rm -f "$log"' EXIT
+            [[ "$EXPECTED_REVISION" =~ ^[a-f0-9]{40}$ ]]
+            printf 'ANDROID_QUALIFICATION_REVISION=%s\n' "$EXPECTED_REVISION"
             set +e
             timeout --kill-after=40s 28m bash -s \<<'BASH' 2>&1 | tee "$log"
             set -euo pipefail
@@ -327,56 +332,102 @@ jobs:
                 echo ANDROID_EMULATOR_DIAGNOSTIC_UNCLASSIFIED
               fi
             }
-            booted=0
-            previous=initial
-            for n in $(seq 1 70); do
-              kill -0 "$pid" || { echo ANDROID_EMULATOR_EXITED; diagnostic; exit 1; }
-              state="$(timeout 5s "$adb" -s emulator-5554 get-state 2>/dev/null || true)"
-              case "$state" in
-                device) category=CONNECTED ;;
-                offline) category=OFFLINE ;;
-                unauthorized) category=UNAUTHORIZED ;;
-                *) category=ABSENT ;;
-              esac
-              if test "$category" != "$previous" || test "$((n % 10))" = 0; then
-                echo "ANDROID_ADB_STATE_$category"
-                previous="$category"
-              fi
-              if test "$category" = CONNECTED && test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
-                booted=1
-                break
-              fi
-              sleep 4
-            done
-            test "$booted" = 1 || { echo "ANDROID_BOOT_TIMEOUT_$previous"; diagnostic; exit 1; }
-            echo ANDROID_GUEST_BOOT_FLAG_READY
-            sdk_verified=0
-            sdk_issue=QUERY
-            for attempt in 1 2 3; do
-              if ! kill -0 "$pid" 2>/dev/null; then
-                echo ANDROID_EMULATOR_EXITED
-                diagnostic
-                exit 1
-              fi
-              if sdk_value="$(timeout 10s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')"; then
-                case "$sdk_value" in
-                  35) sdk_verified=1; break ;;
-                  ''|*[!0-9]*) sdk_issue=INVALID ;;
-                  *) echo ANDROID_GUEST_SDK_MISMATCH; exit 1 ;;
-                esac
-              else
-                sdk_issue=QUERY
-              fi
-              echo "ANDROID_GUEST_SDK_PENDING_$sdk_issue"
-              if test "$attempt" != 3; then sleep 2; fi
-            done
-            if test "$sdk_verified" != 1; then
-              echo "ANDROID_GUEST_SDK_FAILED_$sdk_issue"
+            echo ANDROID_BOOT_CONTROLLER_STARTED
+            if python3 - "$adb" "$pid" \<<'PY'
+            import os
+            import subprocess
+            import sys
+            import time
+
+            def emit(marker):
+                print(marker, flush=True)
+
+            adb, pid_text = sys.argv[1:]
+            pid = int(pid_text)
+            deadline = time.monotonic() + 600
+
+            def query(*args):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "TIMEOUT", ""
+                try:
+                    result = subprocess.run(
+                        [adb, "-s", "emulator-5554", *args],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        timeout=min(10, remaining),
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    return "TIMEOUT", ""
+                except OSError:
+                    return "QUERY", ""
+                if result.returncode != 0:
+                    return "QUERY", ""
+                return "OK", result.stdout.rstrip("\r\n")
+
+            def main():
+                previous = "initial"
+                flag_seen = False
+                sdk_attempts = 0
+                sdk_issue = "QUERY"
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        emit("ANDROID_EMULATOR_EXITED")
+                        return 1
+                    status, state = query("get-state")
+                    category = {
+                        "device": "CONNECTED",
+                        "offline": "OFFLINE",
+                        "unauthorized": "UNAUTHORIZED",
+                    }.get(state, "ABSENT") if status == "OK" else "ABSENT"
+                    if category != previous:
+                        emit("ANDROID_ADB_STATE_" + category)
+                        previous = category
+                    if category == "CONNECTED":
+                        status, value = query("shell", "getprop", "sys.boot_completed")
+                        if status == "OK" and value == "1":
+                            if not flag_seen:
+                                emit("ANDROID_GUEST_BOOT_FLAG_READY")
+                                flag_seen = True
+                            status, value = query("shell", "getprop", "ro.build.version.sdk")
+                            if status == "OK" and value == "35":
+                                emit("ANDROID_GUEST_SDK_35_READY")
+                                return 0
+                            if status == "OK" and value.isascii() and value.isdigit():
+                                emit("ANDROID_GUEST_SDK_MISMATCH")
+                                return 1
+                            sdk_issue = "INVALID" if status == "OK" else "QUERY"
+                            sdk_attempts += 1
+                            emit("ANDROID_GUEST_SDK_PENDING_" + sdk_issue)
+                            if sdk_attempts >= 3:
+                                emit("ANDROID_GUEST_SDK_FAILED_" + sdk_issue)
+                                return 1
+                        else:
+                            emit("ANDROID_GUEST_BOOT_PENDING_" + status)
+                    time.sleep(min(4, max(0, deadline - time.monotonic())))
+                if flag_seen and sdk_attempts:
+                    emit("ANDROID_GUEST_SDK_FAILED_" + sdk_issue)
+                else:
+                    emit("ANDROID_BOOT_TIMEOUT_" + previous)
+                return 1
+
+            try:
+                sys.exit(main())
+            except Exception:
+                emit("ANDROID_BOOT_CONTROLLER_ERROR")
+                sys.exit(1)
+            PY
+            then
+              echo ANDROID_DISPOSABLE_BOOT_PASS
+            else
               diagnostic
               exit 1
             fi
-            echo ANDROID_GUEST_SDK_35_READY
-            echo ANDROID_DISPOSABLE_BOOT_PASS
             stage=maestro-download
             trap 'echo "ANDROID_MAESTRO_FAILED_$stage"' ERR
             cd "$root"
@@ -497,6 +548,10 @@ jobs:
                 stage=failed-emulator-exit
               elif grep -Eq '^ANDROID_BOOT_TIMEOUT_(ABSENT|OFFLINE|CONNECTED|UNAUTHORIZED|initial)$' "$log"; then
                 stage=failed-boot-timeout
+              elif grep -Fxq 'ANDROID_BOOT_CONTROLLER_ERROR' "$log"; then
+                stage=failed-boot-controller
+              elif grep -Fxq 'ANDROID_BOOT_CONTROLLER_STARTED' "$log"; then
+                stage=failed-boot-controller
               elif grep -Fxq 'ANDROID_AVD_CREATED' "$log"; then
                 stage=failed-boot
               elif grep -Fxq 'ANDROID_AVD_FAILURE_TIMEOUT' "$log"; then
@@ -809,24 +864,33 @@ jobs:
             exit "$(sed -n '4p' /tmp/mamoor-native-report/ios.txt)"
 
   validate-native-reports:
+    parameters:
+      scope:
+        type: enum
+        enum: [both, android]
+        default: both
     docker:
       - image: cimg/node:24.22.0
     resource_class: small
     environment:
       EXPECTED_REVISION: << pipeline.git.revision >>
+      NATIVE_REPORT_SCOPE: << parameters.scope >>
     steps:
       - attach_workspace:
           at: /tmp/mamoor-native-report
       - run:
-          name: Validate both fixed native reports without credentials
+          name: Validate fixed native reports without credentials
           command: |
             node \<<'JS'
             const fs = require('node:fs');
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-sdk-mismatch','failed-sdk-query','failed-sdk-invalid','failed-emulator-exit','failed-boot-timeout','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
-            const results = ['android','ios'].map(platform => {
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-sdk-mismatch','failed-sdk-query','failed-sdk-invalid','failed-emulator-exit','failed-boot-timeout','failed-boot-controller','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const scope = process.env.NATIVE_REPORT_SCOPE;
+            if (!['both','android'].includes(scope)) throw new Error('Invalid report scope');
+            const platforms = scope === 'both' ? ['android','ios'] : ['android'];
+            const results = platforms.map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
               if (!stat.isFile() || stat.size > 180) throw new Error('Invalid report file');
@@ -840,11 +904,17 @@ jobs:
             JS
 
   publish-native-report:
+    parameters:
+      scope:
+        type: enum
+        enum: [both, android]
+        default: both
     docker:
       - image: cimg/node:24.22.0
     resource_class: small
     environment:
       EXPECTED_REVISION: << pipeline.git.revision >>
+      NATIVE_REPORT_SCOPE: << parameters.scope >>
     steps:
       - attach_workspace:
           at: /tmp/mamoor-native-report
@@ -856,8 +926,11 @@ jobs:
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-sdk-mismatch','failed-sdk-query','failed-sdk-invalid','failed-emulator-exit','failed-boot-timeout','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
-            const results = ['android','ios'].map(platform => {
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-sdk-mismatch','failed-sdk-query','failed-sdk-invalid','failed-emulator-exit','failed-boot-timeout','failed-boot-controller','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const scope = process.env.NATIVE_REPORT_SCOPE;
+            if (!['both','android'].includes(scope)) throw new Error('Invalid report scope');
+            const platforms = scope === 'both' ? ['android','ios'] : ['android'];
+            const results = platforms.map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
               if (!stat.isFile() || stat.size > 180) throw new Error('Invalid report file');
@@ -874,6 +947,7 @@ jobs:
               '',
               'Commit: ' + revision,
               ...results.map(r => r.platform.toUpperCase() + ' — ' + (r.code === 0 ? 'PASS' : 'FAIL') + ' — ' + r.stage + ' (exit ' + r.code + ')'),
+              ...(scope === 'android' ? ['IOS — NOT RUN — Android-only corrective qualification.'] : []),
               'Validated synthetic fixture results only. No product UI acceptance.'
             ].join('\n');
             async function publish() {
@@ -1017,6 +1091,39 @@ workflows:
             tags:
               ignore: /.*/
       - publish-native-report:
+          context: MAMOOR_CI_REPORT
+          requires:
+            - validate-native-reports
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+  infrastructure-android-qualification:
+    when:
+      and:
+        - << pipeline.parameters.run_android_qualification >>
+        - not: << pipeline.parameters.run_native_qualification >>
+    jobs:
+      - android-maestro-qualification:
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - validate-native-reports:
+          scope: android
+          requires:
+            - android-maestro-qualification:
+                - success
+                - failed
+          filters:
+            branches:
+              only: infra/test-env-001
+            tags:
+              ignore: /.*/
+      - publish-native-report:
+          scope: android
           context: MAMOOR_CI_REPORT
           requires:
             - validate-native-reports
