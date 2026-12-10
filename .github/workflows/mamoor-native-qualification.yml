@@ -102,6 +102,19 @@ jobs:
             echo 'ANDROID_SDK_TOOLS_UNAVAILABLE'
             exit 1
           }
+          qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$qemu" || { echo 'ANDROID_QEMU_UNAVAILABLE'; exit 1; }
+          linked="$(ldd "$qemu")"
+          if grep -Eq '^[[:space:]]*libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' <<<"$linked"; then
+            echo 'Installing Android emulator runtime dependency libpulse0'
+            sudo -n timeout 90 apt-get -q update
+            sudo -n timeout 120 env DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends install libpulse0
+            linked="$(ldd "$qemu")"
+          fi
+          if grep -Eq '^[[:space:]]*libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' <<<"$linked"; then
+            echo 'ANDROID_LIBPULSE_STILL_MISSING'
+            exit 1
+          fi
           "$emulator" -version
           "$emulator" -accel-check
           devices="$(timeout 10 "$adb" devices)"
