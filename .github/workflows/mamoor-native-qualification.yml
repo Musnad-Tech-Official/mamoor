@@ -1,0 +1,141 @@
+name: Mamoor native runner qualification
+
+on:
+  push:
+    branches: [qualification/mamoor-native-v1]
+    paths: [.github/workflows/mamoor-native-qualification.yml]
+
+permissions: {}
+
+concurrency:
+  group: mamoor-native-runner-qualification
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Boot and remove a disposable Android emulator
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$(mktemp -d "${RUNNER_TEMP}/mamoor-android.XXXXXX")"
+          export ANDROID_AVD_HOME="$work/avd"
+          export ANDROID_USER_HOME="$work/android-home"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          sdk="${ANDROID_HOME:?Android SDK not available}"
+          avdmanager="$sdk/cmdline-tools/latest/bin/avdmanager"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          adb="$sdk/platform-tools/adb"
+          emulator="$sdk/emulator/emulator"
+          image='system-images;android-35;google_apis;x86_64'
+          serial=emulator-5554
+          port=5554
+          pid=''
+          cleanup() {
+            local prior=$? clean=0
+            trap - EXIT
+            set +e
+            if [[ -n "$pid" ]]; then
+              timeout 12 "$adb" -s "$serial" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
+              for _ in {1..10}; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+              done
+              if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" 2>/dev/null || clean=1
+              fi
+              wait "$pid" 2>/dev/null || true
+              kill -0 "$pid" 2>/dev/null && clean=1
+              devices="$(timeout 10 "$adb" devices)" || clean=1
+              grep -q '^emulator-5554[[:space:]]' <<<"$devices" && clean=1
+            fi
+            rm -rf -- "$work" || clean=1
+            [[ ! -e "$work" ]] || clean=1
+            if (( clean == 0 )); then
+              echo 'ANDROID_TEMP_RESOURCES_REMOVED'
+            else
+              echo 'ANDROID_CLEANUP_FAILED'
+              exit 1
+            fi
+            exit "$prior"
+          }
+          trap cleanup EXIT
+          printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
+          test -r /dev/kvm && test -w /dev/kvm
+          "$emulator" -accel-check
+          if [[ ! -d "$sdk/system-images/android-35/google_apis/x86_64" ]]; then
+            timeout 300 "$sdkmanager" --sdk_root="$sdk" "$image"
+          fi
+          devices="$(timeout 10 "$adb" devices)"
+          if grep -q '^emulator-5554[[:space:]]' <<<"$devices"; then
+            echo 'ANDROID_EMULATOR_PORT_ALREADY_IN_USE'
+            exit 1
+          fi
+          timeout 45 "$avdmanager" create avd -n mamoor-qualification -k "$image" <<<no
+          "$emulator" -avd mamoor-qualification -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$work/emulator.log" 2>&1 &
+          pid=$!
+          deadline=$((SECONDS + 420))
+          while (( SECONDS < deadline )); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              tail -30 "$work/emulator.log"
+              echo 'ANDROID_EMULATOR_EXITED'
+              exit 1
+            fi
+            ready="$(timeout 6 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null || true)"
+            if [[ "${ready//$'\r'/}" == 1 ]]; then
+              api="$(timeout 8 "$adb" -s "$serial" shell getprop ro.build.version.sdk)"
+              test "${api//$'\r'/}" = 35
+              echo 'ANDROID_BOOT_READY API=35'
+              exit 0
+            fi
+            sleep 4
+          done
+          tail -30 "$work/emulator.log"
+          echo 'ANDROID_BOOT_TIMEOUT'
+          exit 1
+
+  ios:
+    needs: android
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - name: Boot and remove a disposable iPhone simulator
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$(mktemp -d "${RUNNER_TEMP}/mamoor-ios.XXXXXX")"
+          simulator=''
+          cleanup() {
+            local prior=$? clean=0
+            trap - EXIT
+            set +e
+            if [[ -n "$simulator" ]]; then
+              xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
+              xcrun simctl delete "$simulator" || clean=1
+              xcrun simctl list devices -j > "$work/devices.json" || clean=1
+              python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(any(x["udid"]==sys.argv[2] for xs in d["devices"].values() for x in xs))' "$work/devices.json" "$simulator" || clean=1
+            fi
+            rm -rf -- "$work" || clean=1
+            [[ ! -e "$work" ]] || clean=1
+            if (( clean == 0 )); then
+              echo 'IOS_TEMP_RESOURCES_REMOVED'
+            else
+              echo 'IOS_CLEANUP_FAILED'
+              exit 1
+            fi
+            exit "$prior"
+          }
+          trap cleanup EXIT
+          printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
+          xcodebuild -version
+          xcrun simctl list runtimes -j > "$work/runtimes.json"
+          xcrun simctl list devicetypes -j > "$work/types.json"
+          runtime="$(python3 -c 'import json,sys; xs=[r for r in json.load(open(sys.argv[1]))["runtimes"] if r.get("isAvailable") and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")]; print(max(xs,key=lambda r:tuple(map(int,r["version"].split("."))))["identifier"])' "$work/runtimes.json")"
+          device="$(python3 -c 'import json,sys; xs=json.load(open(sys.argv[1]))["devicetypes"]; print(next(d["identifier"] for d in xs if d["name"]=="iPhone 16"))' "$work/types.json")"
+          printf 'runtime=%s device_type=%s\n' "$runtime" "$device"
+          simulator="$(xcrun simctl create Mamoor-qualification "$device" "$runtime")"
+          xcrun simctl boot "$simulator"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=420)' "$simulator"
+          echo 'IOS_BOOT_READY'
