@@ -1,127 +1,104 @@
-# TEST-ENV-001: isolated Android executor readiness, not product UI acceptance.
-# Prior generic report qualification is retained in Git history.
+# TEST-ENV-001: isolated iOS executor readiness, not product UI acceptance.
+# Prior Android and generic report qualification retained in Git history.
 version: 2.1
 
 jobs:
-  android-executor-readiness:
-    machine:
-      image: android:2026.05.1
-    resource_class: medium
+  ios-executor-readiness:
+    macos:
+      xcode: 27.1.0
+    resource_class: m4pro.medium
     steps:
       - run:
-          name: Verify provisioned emulator capability and disposable boot
-          no_output_timeout: 10m
+          name: Verify disposable iOS simulator boot and cleanup
+          no_output_timeout: 5m
           command: |
-            timeout --kill-after=40s 18m bash -s \<<'BASH'
-            set -euo pipefail
-            umask 077
-            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-            test -n "$sdk"
-            emulator="$sdk/emulator/emulator"
-            adb="$sdk/platform-tools/adb"
-            avdmanager="$(command -v avdmanager)"
-            test -x "$emulator" && test -x "$adb" && test -x "$avdmanager"
-            test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
-            "$emulator" -accel-check
-            echo ANDROID_ACCELERATION_READY
-            image=system-images/android-35/google_apis/x86_64
-            if ! test -f "$sdk/$image/package.xml"; then
-              echo ANDROID_SYSTEM_IMAGE_INSTALL_REQUIRED
-              sdkmanager="$(command -v sdkmanager)"
-              test -x "$sdkmanager"
-              if ! timeout --kill-after=10s 8m "$sdkmanager" --sdk_root="$sdk" --install "system-images;android-35;google_apis;x86_64" </dev/null; then
-                echo ANDROID_SYSTEM_IMAGE_INSTALL_FAILED
-                exit 1
-              fi
-            fi
-            test -f "$sdk/$image/package.xml" || { echo ANDROID_SYSTEM_IMAGE_MISSING; exit 1; }
-            echo ANDROID_SYSTEM_IMAGE_READY
-            root="$(mktemp -d)"
-            export ANDROID_USER_HOME="$root/user"
-            export ANDROID_EMULATOR_HOME="$root/user"
-            export ANDROID_AVD_HOME="$root/avd"
-            unset ADB_SERVER_SOCKET ANDROID_ADB_SERVER_PORT ANDROID_ADB_SERVER_ADDRESS
-            export ANDROID_ADB_SERVER_PORT=5037
-            mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
-            pid=""
-            cleanup() {
-              result=$?
-              cleanup_ok=1
-              trap - EXIT
-              if test -n "$pid"; then
-                timeout 10s "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true
-                kill "$pid" 2>/dev/null || true
-                for n in $(seq 1 10); do
-                  kill -0 "$pid" 2>/dev/null || break
-                  sleep 1
-                done
-                if kill -0 "$pid" 2>/dev/null; then
-                  kill -KILL "$pid" 2>/dev/null || true
-                  cleanup_ok=0
-                fi
-                wait "$pid" 2>/dev/null || true
-              fi
-              timeout 10s "$adb" kill-server >/dev/null 2>&1 || cleanup_ok=0
-              rm -rf -- "$root" || cleanup_ok=0
-              if test "$cleanup_ok" = 1 && test ! -e "$root" && { test -z "$pid" || ! kill -0 "$pid" 2>/dev/null; }; then
-                echo ANDROID_DISPOSABLE_CLEANUP_PASS
-              else
-                echo ANDROID_DISPOSABLE_CLEANUP_FAILED
-                result=1
-              fi
-              exit "$result"
-            }
-            trap cleanup EXIT
-            trap 'exit 124' TERM INT
-            echo ANDROID_AVD_PREPARATION
-            "$adb" start-server
-            echo ANDROID_ADB_STANDARD_PORT_READY
-            test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
-            printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
-            echo ANDROID_AVD_CREATED
-            "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
-            pid=$!
-            diagnostic() {
-              if grep -Eiq 'No space left|not enough (disk|space)' "$root/emulator.log"; then
-                echo ANDROID_EMULATOR_DIAGNOSTIC_DISK
-              elif grep -Eiq 'failed to (initialize|create).*(Vulkan|EGL|OpenGL)|GPU emulation.*failed' "$root/emulator.log"; then
-                echo ANDROID_EMULATOR_DIAGNOSTIC_GRAPHICS
-              elif grep -Eiq 'KVM.*(failed|denied)|acceleration.*(failed|not available)' "$root/emulator.log"; then
-                echo ANDROID_EMULATOR_DIAGNOSTIC_ACCELERATION
-              else
-                echo ANDROID_EMULATOR_DIAGNOSTIC_UNCLASSIFIED
-              fi
-            }
-            booted=0
-            previous=initial
-            for n in $(seq 1 70); do
-              kill -0 "$pid" || { echo ANDROID_EMULATOR_EXITED; diagnostic; exit 1; }
-              state="$(timeout 5s "$adb" -s emulator-5554 get-state 2>/dev/null || true)"
-              case "$state" in
-                device) category=CONNECTED ;;
-                offline) category=OFFLINE ;;
-                unauthorized) category=UNAUTHORIZED ;;
-                *) category=ABSENT ;;
-              esac
-              if test "$category" != "$previous" || test "$((n % 10))" = 0; then
-                echo "ANDROID_ADB_STATE_$category"
-                previous="$category"
-              fi
-              if test "$category" = CONNECTED && test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
-                booted=1
-                break
-              fi
-              sleep 4
-            done
-            test "$booted" = 1 || { echo "ANDROID_BOOT_TIMEOUT_$previous"; diagnostic; exit 1; }
-            test "$(timeout 5s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-            echo ANDROID_DISPOSABLE_BOOT_PASS
-            BASH
+            python3 -u - \<<'PY'
+            import json
+            import re
+            import subprocess
+            import uuid
+
+            def call(*args, seconds=20):
+                return subprocess.run(
+                    list(args), check=True, timeout=seconds,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                ).stdout
+
+            def inventory(kind):
+                return json.loads(call("xcrun", "simctl", "list", kind, "-j"))
+
+            def owned_devices(device_id):
+                return [d for devices in inventory("devices")["devices"].values()
+                        for d in devices if d["udid"] == device_id]
+
+            def main():
+                device = None
+                name = "MamoorInfra-" + uuid.uuid4().hex
+                stage = "XCODE"
+                result = 1
+                try:
+                    version = call("xcodebuild", "-version")
+                    if not re.search(r"^Xcode 27\.1(?:\.0)?$", version, re.M):
+                        raise ValueError("unexpected Xcode")
+                    print("IOS_XCODE_READY")
+                    stage = "RUNTIME"
+                    runtimes = [r for r in inventory("runtimes")["runtimes"]
+                                if r.get("isAvailable") and
+                                r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")]
+                    runtime = max(runtimes, key=lambda r: tuple(map(int, r["version"].split("."))))
+                    phones = [d for d in inventory("devicetypes")["devicetypes"]
+                              if d.get("productFamily") == "iPhone" or d["name"].startswith("iPhone ")]
+                    compatible = {d["identifier"] for d in runtime.get("supportedDeviceTypes", [])}
+                    phones = [d for d in phones if d["identifier"] in compatible]
+                    if not phones:
+                        raise ValueError("no compatible iPhone")
+                    phone = phones[-1]
+                    print("IOS_RUNTIME_READY")
+                    stage = "CREATE"
+                    device = call("xcrun", "simctl", "create", name, phone["identifier"],
+                                  runtime["identifier"], seconds=45).strip()
+                    uuid.UUID(device)
+                    print("IOS_DISPOSABLE_CREATED")
+                    stage = "BOOT"
+                    call("xcrun", "simctl", "boot", device, seconds=45)
+                    print("IOS_BOOT_REQUESTED")
+                    call("xcrun", "simctl", "bootstatus", device, "-b", seconds=180)
+                    observed = owned_devices(device)
+                    if len(observed) != 1 or observed[0]["state"] != "Booted":
+                        raise ValueError("not booted")
+                    print("IOS_DISPOSABLE_BOOT_PASS")
+                    result = 0
+                except Exception as exc:
+                    print("IOS_READINESS_FAILED_" + stage + "_" +
+                          ("TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "ERROR"))
+                finally:
+                    try:
+                        # Recover only the unique simulator created by this job, even after create timeout.
+                        matches = [d for devices in inventory("devices")["devices"].values()
+                                   for d in devices if d["name"] == name]
+                        if len(matches) > 1:
+                            raise ValueError("ambiguous ownership")
+                        if matches:
+                            target = matches[0]["udid"]
+                            uuid.UUID(target)
+                            if matches[0]["state"] != "Shutdown":
+                                call("xcrun", "simctl", "shutdown", target, seconds=35)
+                            call("xcrun", "simctl", "delete", target, seconds=25)
+                            if owned_devices(target):
+                                raise ValueError("device remains")
+                        print("IOS_DISPOSABLE_CLEANUP_PASS")
+                    except Exception:
+                        print("IOS_DISPOSABLE_CLEANUP_FAILED")
+                        result = 1
+                return result
+
+            raise SystemExit(main())
+            PY
 
 workflows:
-  infrastructure-android-readiness:
+  infrastructure-ios-readiness:
     jobs:
-      - android-executor-readiness:
+      - ios-executor-readiness:
           filters:
             branches:
               only: infra/test-env-001
