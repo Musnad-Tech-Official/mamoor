@@ -40,7 +40,8 @@ jobs:
             export ANDROID_USER_HOME="$root/user"
             export ANDROID_EMULATOR_HOME="$root/user"
             export ANDROID_AVD_HOME="$root/avd"
-            export ADB_SERVER_SOCKET=tcp:localhost:5038
+            unset ADB_SERVER_SOCKET ANDROID_ADB_SERVER_PORT ANDROID_ADB_SERVER_ADDRESS
+            export ANDROID_ADB_SERVER_PORT=5037
             mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
             pid=""
             cleanup() {
@@ -74,22 +75,45 @@ jobs:
             trap 'exit 124' TERM INT
             echo ANDROID_AVD_PREPARATION
             "$adb" start-server
+            echo ANDROID_ADB_STANDARD_PORT_READY
             test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
             printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
             echo ANDROID_AVD_CREATED
             "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
             pid=$!
+            diagnostic() {
+              if grep -Eiq 'No space left|not enough (disk|space)' "$root/emulator.log"; then
+                echo ANDROID_EMULATOR_DIAGNOSTIC_DISK
+              elif grep -Eiq 'failed to (initialize|create).*(Vulkan|EGL|OpenGL)|GPU emulation.*failed' "$root/emulator.log"; then
+                echo ANDROID_EMULATOR_DIAGNOSTIC_GRAPHICS
+              elif grep -Eiq 'KVM.*(failed|denied)|acceleration.*(failed|not available)' "$root/emulator.log"; then
+                echo ANDROID_EMULATOR_DIAGNOSTIC_ACCELERATION
+              else
+                echo ANDROID_EMULATOR_DIAGNOSTIC_UNCLASSIFIED
+              fi
+            }
             booted=0
+            previous=initial
             for n in $(seq 1 70); do
-              kill -0 "$pid" || { echo ANDROID_EMULATOR_EXITED; exit 1; }
-              if test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
+              kill -0 "$pid" || { echo ANDROID_EMULATOR_EXITED; diagnostic; exit 1; }
+              state="$(timeout 5s "$adb" -s emulator-5554 get-state 2>/dev/null || true)"
+              case "$state" in
+                device) category=CONNECTED ;;
+                offline) category=OFFLINE ;;
+                unauthorized) category=UNAUTHORIZED ;;
+                *) category=ABSENT ;;
+              esac
+              if test "$category" != "$previous" || test "$((n % 10))" = 0; then
+                echo "ANDROID_ADB_STATE_$category"
+                previous="$category"
+              fi
+              if test "$category" = CONNECTED && test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
                 booted=1
                 break
               fi
-              if test "$((n % 10))" = 0; then echo ANDROID_BOOT_PENDING; fi
               sleep 4
             done
-            test "$booted" = 1 || { echo ANDROID_BOOT_TIMEOUT; exit 1; }
+            test "$booted" = 1 || { echo "ANDROID_BOOT_TIMEOUT_$previous"; diagnostic; exit 1; }
             test "$(timeout 5s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
             echo ANDROID_DISPOSABLE_BOOT_PASS
             BASH
