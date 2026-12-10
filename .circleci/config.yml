@@ -144,6 +144,29 @@ jobs:
               );
               console.log('GitHub API status: ' + response.status);
               if (response.status !== 201) {
+                // Only fixed categories are logged; never print response text or headers.
+                let message = '';
+                try {
+                  const errorBody = await response.json();
+                  if (typeof errorBody?.message === 'string') {
+                    message = errorBody.message.toLowerCase();
+                  }
+                } catch {}
+                const permissions = response.headers.get('x-accepted-github-permissions') || '';
+                const permissionAdvertised = /(?:issues|pull_requests)=write/.test(permissions);
+                const category =
+                  response.status === 401 ? 'authentication' :
+                  response.headers.get('x-ratelimit-remaining') === '0' ? 'primary-rate-limit' :
+                  response.headers.has('retry-after') || /secondary rate limit|abuse detection/.test(message) ? 'secondary-rate-limit' :
+                  response.headers.has('x-github-sso') || /saml|single sign-on/.test(message) ? 'organization-sso' :
+                  /ip allow list|ip allowlist|ip address.*not allowed/.test(message) ? 'organization-ip-policy' :
+                  /resource not accessible by personal access token|resource not accessible by integration/.test(message) ? 'token-resource-access' :
+                  /personal access token.*(policy|restrict|blocked|approval|approved|prohibit)|organization.*(policy|restrict|blocked|approval)/.test(message) ? 'organization-token-policy' :
+                  /locked|conversation.*lock/.test(message) ? 'conversation-locked' :
+                  response.status === 404 ? 'resource-not-found-or-inaccessible' :
+                  response.status === 403 ? 'forbidden-unclassified' : 'unexpected-http';
+                console.error('GitHub rejection category: ' + category);
+                console.error('Expected write permission advertised: ' + (permissionAdvertised ? 'yes' : 'no'));
                 throw new Error('Report publication failed: HTTP ' + response.status);
               }
               const result = await response.json();
