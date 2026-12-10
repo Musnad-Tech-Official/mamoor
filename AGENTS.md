@@ -1,6 +1,6 @@
 # Mamoor — agent instructions
 
-These repository instructions implement the ACES V4 workflow under MIG-004, effective only when the canonical FRAMEWORK_STATE is ACTIVE and the project migration is verified and accepted. Until then, do not execute under mixed or draft rules. They do not grant execution authority or supersede higher-priority security or platform rules.
+These repository instructions implement the ACES V4 workflow under MIG-004, effective only when the canonical FRAMEWORK_STATE is ACTIVE and the project migration is verified and accepted. Until then, do not execute product work under mixed or draft rules; separately authorized transition work uses scoped readiness and verification. They do not grant execution authority or supersede higher-priority security or platform rules.
 
 ## Authority and sources
 
@@ -29,7 +29,7 @@ The project is already registered in ACES. Preserve approved baselines and histo
 
 - Read back actual changed files and diff, verify acceptance criteria, run applicable checks and tests in the authorized environment, and report exact outcomes, failures, causes (confirmed or suspected), attempted remedies, actual fixes, retests, residual uncertainty and limitations. Include actual files/services affected, decisions, per-task and integrated batch evidence, applicable persistent-context compliance, and any human intervention evidence, distinguishing owner-reported outcomes from directly verified results. Record NOT_RUN where a required check has not run; never claim an unavailable test passed.
 - Perform self-review and required independent review. Provide commit and pull request evidence, residual risks, scope audit, and recovery information. G4 is distinct from merge authority; apply explicit prospective conditional acceptance and squash-merge authority only to its exact approved scope after all required checks and review. G5 and explicit deployment authorization are distinct; G6 verifies production.
-- Stop at the authorized delivery boundary. Persist factual results continuously, record acceptance separately under valid authority, report in the project conversation, and reconcile authoritative records. Do not automatically execute the next task.
+- Stop at the authorized delivery boundary. Persist factual results continuously, record acceptance separately under valid authority, report in the project conversation, and reconcile authoritative records. Continue eligible tasks within the authorized batch; do not automatically start the next batch.
 
 ## V4 operational controls
 
