@@ -1,6 +1,6 @@
 # Native UI qualification
 
-Status: selector implementation candidate; not runtime-qualified. Scope: TASK-036 presentation regression and reusable native CI. Existing GitHub Actions and MATI remain the primary build and integration checks. CircleCI is a supplementary runner; the test contract is independent of the CI provider. Neither this document nor the current connection-only pipeline activates tests or deploys an application.
+Status: selector implementation candidate; not runtime-qualified. Scope: TASK-036 presentation regression and reusable native CI. GitHub Actions is the sole approved test provider (DEC-223/224). Preserve the existing CI and MATI checks; native UI qualification remains pending. The shared test contract is independent of the executor. This documentation does not activate tests or deploy an application.
 
 ## Boundaries
 
@@ -60,12 +60,11 @@ For MFA use only the fixed synthetic values defined by the fixture. A UI fixture
 
 ## Execution and budget policy
 
-- Keep test flows separate from the CircleCI executor wrapper; reuse the same flows on Android and iOS, with only platform-specific app identifiers and simulator lifecycle adapters.
-- Pin the reviewed Maestro version, installation integrity, Node and pnpm versions, and runner images. Validate the final config and flow syntax before activation.
-- Use the existing GitHub App and the explicit run-ci label trigger. Do not use shared secrets, a personal API token, unversioned config, all-branch triggers, schedules, or automatic release. Expensive work must require explicit opt-in, reviewed branch and exact candidate revision.
-- Start with Android only after confirming free eligibility. Qualify iOS separately after verifying available macOS allowance. Use a single executor, a finite wall-clock budget, and no automatic retry. A no-output timeout alone is not a total runtime cap.
-- The official credit documentation currently lists 400,000 Linux OSS credits per organization and inconsistent 25,000/30,000 macOS figures. Treat these as documented entitlements, not the project's verified remaining balance. No paid upgrade or spending authorization. Stop if eligibility, remaining allowance, or execution controls cannot be verified.
-- The existing no-op configuration remains connection-only until a separate scoped execution review. No prior blocked workflow correction is retried or circumvented by this design.
+- Preserve the shared Android/iOS scenario contract and existing CI/MATI coverage. Native UI uses the approved minimal architecture; actual device qualification is pending.
+- Pin reviewed tool versions and installation integrity; validate configuration and flow syntax before any permitted execution.
+- Use only eligible standard free GitHub-hosted runners, bounded wall-clock time, least privilege and synthetic data. No real credentials, paid upgrades, persistent test server, automatic release or automatic retry.
+- Qualify Android and iOS separately; require actual device assertions and cleanup for both platforms. Do not treat exports or static selectors as device evidence.
+- Legacy CircleCI artifacts are historical or inactive. Retirement remains conditional on verified replacement and authorized cleanup. This document changes no executable configuration and does not establish clearance of a previously refused operation.
 
 ## Evidence and retirement
 
@@ -76,5 +75,3 @@ For each actual run retain the exact commit, platform and image, tool versions, 
 - [Maestro React Native support](https://docs.maestro.dev/get-started/supported-platform/react-native)
 - [Maestro selectors](https://docs.maestro.dev/reference/selectors/core-selectors)
 - [Maestro launchApp](https://docs.maestro.dev/reference/commands-available/launchapp)
-- [CircleCI open source credits](https://circleci.com/docs/guides/plans-pricing/credits/)
-- [CircleCI open source security](https://circleci.com/docs/guides/integration/oss/)
