@@ -349,7 +349,33 @@ jobs:
               sleep 4
             done
             test "$booted" = 1 || { echo "ANDROID_BOOT_TIMEOUT_$previous"; diagnostic; exit 1; }
-            test "$(timeout 5s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            echo ANDROID_GUEST_BOOT_FLAG_READY
+            sdk_verified=0
+            sdk_issue=QUERY
+            for attempt in 1 2 3; do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo ANDROID_EMULATOR_EXITED
+                diagnostic
+                exit 1
+              fi
+              if sdk_value="$(timeout 10s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')"; then
+                case "$sdk_value" in
+                  35) sdk_verified=1; break ;;
+                  ''|*[!0-9]*) sdk_issue=INVALID ;;
+                  *) echo ANDROID_GUEST_SDK_MISMATCH; exit 1 ;;
+                esac
+              else
+                sdk_issue=QUERY
+              fi
+              echo "ANDROID_GUEST_SDK_PENDING_$sdk_issue"
+              if test "$attempt" != 3; then sleep 2; fi
+            done
+            if test "$sdk_verified" != 1; then
+              echo "ANDROID_GUEST_SDK_FAILED_$sdk_issue"
+              diagnostic
+              exit 1
+            fi
+            echo ANDROID_GUEST_SDK_35_READY
             echo ANDROID_DISPOSABLE_BOOT_PASS
             stage=maestro-download
             trap 'echo "ANDROID_MAESTRO_FAILED_$stage"' ERR
@@ -461,6 +487,16 @@ jobs:
                 stage=failed-build
               elif grep -Fxq 'ANDROID_DISPOSABLE_BOOT_PASS' "$log"; then
                 stage=failed-cli
+              elif grep -Fxq 'ANDROID_GUEST_SDK_MISMATCH' "$log"; then
+                stage=failed-sdk-mismatch
+              elif grep -Fxq 'ANDROID_GUEST_SDK_FAILED_QUERY' "$log"; then
+                stage=failed-sdk-query
+              elif grep -Fxq 'ANDROID_GUEST_SDK_FAILED_INVALID' "$log"; then
+                stage=failed-sdk-invalid
+              elif grep -Fxq 'ANDROID_EMULATOR_EXITED' "$log"; then
+                stage=failed-emulator-exit
+              elif grep -Eq '^ANDROID_BOOT_TIMEOUT_(ABSENT|OFFLINE|CONNECTED|UNAUTHORIZED|initial)$' "$log"; then
+                stage=failed-boot-timeout
               elif grep -Fxq 'ANDROID_AVD_CREATED' "$log"; then
                 stage=failed-boot
               elif grep -Fxq 'ANDROID_AVD_FAILURE_TIMEOUT' "$log"; then
@@ -789,7 +825,7 @@ jobs:
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-sdk-mismatch','failed-sdk-query','failed-sdk-invalid','failed-emulator-exit','failed-boot-timeout','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
             const results = ['android','ios'].map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
@@ -820,7 +856,7 @@ jobs:
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-sdk-mismatch','failed-sdk-query','failed-sdk-invalid','failed-emulator-exit','failed-boot-timeout','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
             const results = ['android','ios'].map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
