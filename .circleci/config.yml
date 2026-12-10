@@ -213,15 +213,18 @@ jobs:
             timeout --kill-after=40s 28m bash -s \<<'BASH' 2>&1 | tee "$log"
             set -euo pipefail
             umask 077
+            echo ANDROID_SETUP_STAGE_SDK
             sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
             test -n "$sdk"
             emulator="$sdk/emulator/emulator"
             adb="$sdk/platform-tools/adb"
             avdmanager="$(command -v avdmanager)"
             test -x "$emulator" && test -x "$adb" && test -x "$avdmanager"
+            echo ANDROID_SETUP_STAGE_ACCELERATION
             test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
             "$emulator" -accel-check
             echo ANDROID_ACCELERATION_READY
+            echo ANDROID_SETUP_STAGE_IMAGE
             image=system-images/android-35/google_apis/x86_64
             if ! test -f "$sdk/$image/package.xml"; then
               echo ANDROID_SYSTEM_IMAGE_INSTALL_REQUIRED
@@ -234,6 +237,7 @@ jobs:
             fi
             test -f "$sdk/$image/package.xml" || { echo ANDROID_SYSTEM_IMAGE_MISSING; exit 1; }
             echo ANDROID_SYSTEM_IMAGE_READY
+            echo ANDROID_SETUP_STAGE_ADB
             root="$(mktemp -d)"
             export ANDROID_USER_HOME="$root/user"
             export ANDROID_EMULATOR_HOME="$root/user"
@@ -286,6 +290,7 @@ jobs:
             "$adb" start-server
             echo ANDROID_ADB_STANDARD_PORT_READY
             test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
+            echo ANDROID_SETUP_STAGE_AVD
             printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
             echo ANDROID_AVD_CREATED
             "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
@@ -437,6 +442,16 @@ jobs:
                 stage=failed-cli
               elif grep -Fxq 'ANDROID_AVD_CREATED' "$log"; then
                 stage=failed-boot
+              elif grep -Fxq 'ANDROID_SETUP_STAGE_AVD' "$log"; then
+                stage=failed-avd
+              elif grep -Fxq 'ANDROID_SETUP_STAGE_ADB' "$log"; then
+                stage=failed-adb
+              elif grep -Fxq 'ANDROID_SETUP_STAGE_IMAGE' "$log"; then
+                stage=failed-image
+              elif grep -Fxq 'ANDROID_SETUP_STAGE_ACCELERATION' "$log"; then
+                stage=failed-acceleration
+              elif grep -Fxq 'ANDROID_SETUP_STAGE_SDK' "$log"; then
+                stage=failed-sdk
               fi
             fi
             [[ "$EXPECTED_REVISION" =~ ^[a-f0-9]{40}$ ]]
@@ -483,12 +498,12 @@ jobs:
             import re
             import subprocess
             import uuid
-            
+
             SWIFT_SOURCE = "import SwiftUI\n@main\nstruct ProbeApp: App {\n    @State private var passed = false\n    var body: some Scene {\n        WindowGroup {\n            VStack(spacing: 24) {\n                Text(passed ? \"Mamoor probe passed\" : \"Mamoor probe ready\")\n                Button(\"Run synthetic check\") { passed = true }\n                    .buttonStyle(.borderedProminent)\n            }.padding()\n        }\n    }\n}\n"
             FLOW_SOURCE = "appId: org.mamoor.infra.maestro\nname: Mamoor synthetic interaction\n---\n- launchApp\n- assertVisible: Mamoor probe ready\n- tapOn: Run synthetic check\n- assertVisible: Mamoor probe passed\n"
-            
+
             deadline = time.monotonic() + 14 * 60
-            
+
             def call(*args, seconds=20):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -497,14 +512,14 @@ jobs:
                     list(args), check=True, timeout=min(seconds, remaining),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
                 ).stdout
-            
+
             def inventory(kind):
                 return json.loads(call("xcrun", "simctl", "list", kind, "-j"))
-            
+
             def owned_devices(device_id):
                 return [d for devices in inventory("devices")["devices"].values()
                         for d in devices if d["udid"] == device_id]
-            
+
             def main():
                 global deadline
                 device = None
@@ -687,7 +702,7 @@ jobs:
                         print("IOS_MAESTRO_FILES_CLEANUP_FAILED")
                         result = 1
                 return result
-            
+
             raise SystemExit(main())
             PY
             statuses=("${PIPESTATUS[@]}")
@@ -743,7 +758,7 @@ jobs:
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
             const results = ['android','ios'].map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
@@ -774,7 +789,7 @@ jobs:
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
             const results = ['android','ios'].map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
