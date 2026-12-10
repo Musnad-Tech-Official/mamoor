@@ -51,6 +51,10 @@ jobs:
               devices="$(timeout 10 "$adb" devices)" || clean=1
               grep -q '^emulator-5554[[:space:]]' <<<"$devices" && clean=1
             fi
+            if [[ -s "$work/kvm.acl" ]]; then
+              sudo -n setfacl --restore="$work/kvm.acl" || clean=1
+              getfacl -p /dev/kvm | cmp -s - "$work/kvm.acl" || clean=1
+            fi
             rm -rf -- "$work" || clean=1
             [[ ! -e "$work" ]] || clean=1
             if (( clean == 0 )); then
@@ -70,8 +74,17 @@ jobs:
           stat -c 'kvm owner=%U group=%G mode=%a' /dev/kvm
           id
           if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-            echo 'ANDROID_KVM_DEVICE_ACCESS_DENIED'
-            exit 1
+            command -v getfacl >/dev/null && command -v setfacl >/dev/null || {
+              echo 'ANDROID_KVM_ACL_TOOLS_UNAVAILABLE'
+              exit 1
+            }
+            getfacl -p /dev/kvm > "$work/kvm.acl"
+            sudo -n setfacl -m "u:$(id -u):rw" /dev/kvm
+            test -r /dev/kvm && test -w /dev/kvm || {
+              echo 'ANDROID_KVM_DEVICE_ACCESS_DENIED'
+              exit 1
+            }
+            echo 'ANDROID_KVM_RUNNER_ACCESS_READY'
           fi
           packages=()
           [[ -x "$emulator" ]] || packages+=(emulator)
