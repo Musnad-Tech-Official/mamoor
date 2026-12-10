@@ -51,7 +51,9 @@ jobs:
               cleanup_ok=1
               trap - EXIT
               if test "$installed" = 1; then
-                if timeout 20s "$adb" -s emulator-5554 uninstall "$bundle" | grep -Fx Success && test -z "$(timeout 10s "$adb" -s emulator-5554 shell pm path "$bundle" 2>/dev/null | tr -d '\r')"; then
+                if timeout 20s "$adb" -s emulator-5554 uninstall "$bundle" | grep -Fx Success &&
+                   remaining="$(timeout 10s "$adb" -s emulator-5554 shell pm list packages "$bundle" | tr -d '\r')" &&
+                   test -z "$remaining"; then
                   echo ANDROID_MAESTRO_FIXTURE_REMOVED
                 else
                   cleanup_ok=0
@@ -142,8 +144,8 @@ jobs:
             echo ANDROID_MAESTRO_CLI_READY
             stage=fixture-build
             bt="$sdk/build-tools/35.0.0"
-            jar="$sdk/platforms/android-35/android.jar"
-            test -f "$jar"
+            platform_jar="$sdk/platforms/android-35/android.jar"
+            test -f "$platform_jar"
             for tool in aapt d8 zipalign apksigner; do test -x "$bt/$tool"; done
             mkdir classes dex
             cat > AndroidManifest.xml \<<'XML'
@@ -184,10 +186,10 @@ jobs:
               }
             }
             JAVA
-            javac --release 8 -classpath "$jar" -d classes ProbeActivity.java
+            javac --release 8 -classpath "$platform_jar" -d classes ProbeActivity.java
             jar cf fixture.jar -C classes .
-            "$bt/d8" --lib "$jar" --min-api 23 --output dex fixture.jar
-            "$bt/aapt" package -f -M AndroidManifest.xml -I "$jar" -F unsigned.apk
+            "$bt/d8" --lib "$platform_jar" --min-api 23 --output dex fixture.jar
+            "$bt/aapt" package -f -M AndroidManifest.xml -I "$platform_jar" -F unsigned.apk
             (cd dex && zip -q ../unsigned.apk classes.dex)
             "$bt/zipalign" -f 4 unsigned.apk aligned.apk
             keytool -genkeypair -keystore fixture.jks -storepass android -keypass android -alias fixture \
