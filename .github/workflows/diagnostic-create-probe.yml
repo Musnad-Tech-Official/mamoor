@@ -1,3 +1,4 @@
+# Diagnostic comment: verify update capability.
 name: Diagnostic create probe
 on: workflow_dispatch
 permissions: {}
