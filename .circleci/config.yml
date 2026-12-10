@@ -1,237 +1,89 @@
-# TEST-ENV-001: generic report handoff qualification only.
-# Optional scoped report publication; no raw logs or product/native tests.
+# TEST-ENV-001: isolated Android executor readiness, not product UI acceptance.
+# Prior generic report qualification is retained in Git history.
 version: 2.1
 
 jobs:
-  verify-smoke:
-    parameters:
-      scenario:
-        type: enum
-        enum: [pass, expected-failure]
-    docker:
-      - image: cimg/base:2025.01
-    resource_class: small
-    environment:
-      SMOKE_SCENARIO: << parameters.scenario >>
-      EXPECTED_REVISION: << pipeline.git.revision >>
+  android-executor-readiness:
+    machine:
+      image: android:2026.05.1
+    resource_class: medium
     steps:
-      - checkout
       - run:
-          name: Capture bounded synthetic check result
+          name: Verify provisioned emulator capability and disposable boot
+          no_output_timeout: 2m
           command: |
-            set -eu
+            timeout --kill-after=20s 9m bash -s \<<'BASH'
+            set -euo pipefail
             umask 077
-            mkdir -p /tmp/mamoor-ci-report
-            revision="$(git rev-parse HEAD)"
-            stage=checkout
-            rc=0
-            if [ "$revision" != "$EXPECTED_REVISION" ]; then
-              stage=revision-mismatch
-              rc=1
-            elif [ ! -f package.json ]; then
-              stage=manifest-missing
-              rc=1
-            elif [ "$SMOKE_SCENARIO" = "expected-failure" ]; then
-              stage=synthetic-failure
-              rc=42
-            else
-              stage=manifest-present
-            fi
-            printf '%s\n' "$revision" "$SMOKE_SCENARIO" "$stage" "$rc" > "/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt"
-      - persist_to_workspace:
-          root: /tmp/mamoor-ci-report
-          paths:
-            - << parameters.scenario >>.txt
-      - run:
-          name: Preserve actual check exit code
-          command: |
-            set -eu
-            exit "$(sed -n '4p' "/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt")"
-
-  validate-report:
-    parameters:
-      scenario:
-        type: enum
-        enum: [pass, expected-failure]
-    docker:
-      - image: cimg/base:2025.01
-    resource_class: small
-    environment:
-      SMOKE_SCENARIO: << parameters.scenario >>
-      EXPECTED_REVISION: << pipeline.git.revision >>
-    steps:
-      - attach_workspace:
-          at: /tmp/mamoor-ci-report
-      - run:
-          name: Verify report without checkout or credentials
-          command: |
-            set -eu
-            report="/tmp/mamoor-ci-report/$SMOKE_SCENARIO.txt"
-            test -f "$report"
-            test ! -L "$report"
-            test "$(wc -c < "$report")" -le 180
-            test "$(wc -l < "$report")" -eq 4
-            revision="$(sed -n '1p' "$report")"
-            scenario="$(sed -n '2p' "$report")"
-            stage="$(sed -n '3p' "$report")"
-            rc="$(sed -n '4p' "$report")"
-            test "$revision" = "$EXPECTED_REVISION"
-            test "$scenario" = "$SMOKE_SCENARIO"
-            case "$scenario:$stage:$rc" in
-              pass:manifest-present:0|expected-failure:synthetic-failure:42) ;;
-              *) echo 'Unexpected qualification result'; exit 1 ;;
-            esac
-            printf 'REPORT_VALIDATED revision=%s scenario=%s stage=%s exit=%s\n' "$revision" "$scenario" "$stage" "$rc"
-
-  publish-smoke-report:
-    docker:
-      - image: cimg/node:24.22.0
-    resource_class: small
-    environment:
-      EXPECTED_REVISION: << pipeline.git.revision >>
-    steps:
-      - attach_workspace:
-          at: /tmp/mamoor-ci-report
-      - run:
-          name: Publish only verified synthetic report to PR 12
-          command: |
-            node \<<'JS'
-            const fs = require('node:fs');
-            const root = '/tmp/mamoor-ci-report/';
-            const revision = process.env.EXPECTED_REVISION;
-            if (!/^[a-f0-9]{40}$/.test(revision || '')) {
-              throw new Error('Invalid revision');
+            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            test -n "$sdk"
+            emulator="$sdk/emulator/emulator"
+            adb="$sdk/platform-tools/adb"
+            avdmanager="$(command -v avdmanager)"
+            test -x "$emulator" && test -x "$adb" && test -x "$avdmanager"
+            test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+            "$emulator" -accel-check
+            echo ANDROID_ACCELERATION_READY
+            image=system-images/android-35/google_apis/x86_64
+            test -f "$sdk/$image/package.xml"
+            root="$(mktemp -d)"
+            export ANDROID_USER_HOME="$root/user"
+            export ANDROID_EMULATOR_HOME="$root/user"
+            export ANDROID_AVD_HOME="$root/avd"
+            export ADB_SERVER_SOCKET=tcp:localhost:5038
+            mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+            pid=""
+            cleanup() {
+              result=$?
+              trap - EXIT
+              if test -n "$pid"; then
+                timeout 10s "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true
+                kill "$pid" 2>/dev/null || true
+                for n in $(seq 1 10); do
+                  kill -0 "$pid" 2>/dev/null || break
+                  sleep 1
+                done
+                if kill -0 "$pid" 2>/dev/null; then
+                  kill -KILL "$pid" 2>/dev/null || true
+                  result=1
+                fi
+                wait "$pid" 2>/dev/null || true
+              fi
+              timeout 10s "$adb" kill-server >/dev/null 2>&1 || result=1
+              rm -rf -- "$root" || result=1
+              if test ! -e "$root" && { test -z "$pid" || ! kill -0 "$pid" 2>/dev/null; }; then
+                echo ANDROID_DISPOSABLE_CLEANUP_PASS
+              else
+                result=1
+              fi
+              exit "$result"
             }
-            for (const [scenario, stage, code] of [
-              ['pass', 'manifest-present', '0'],
-              ['expected-failure', 'synthetic-failure', '42'],
-            ]) {
-              const file = root + scenario + '.txt';
-              const stat = fs.lstatSync(file);
-              if (!stat.isFile() || stat.size > 180) {
-                throw new Error('Invalid report file');
-              }
-              const expected = [revision, scenario, stage, code, ''].join('\n');
-              if (fs.readFileSync(file, 'utf8') !== expected) {
-                throw new Error('Report validation failed');
-              }
-            }
-            const token = process.env.GITHUB_REPORT_TOKEN;
-            if (!token) throw new Error('Reporting context unavailable');
-            const body = [
-              '## Mamoor TEST-ENV-001 — structured report smoke',
-              '',
-              'Commit: ' + revision,
-              'PASS — manifest-present (exit 0)',
-              'EXPECTED FAIL — synthetic-failure (exit 42)',
-              'Both report payloads validated. No product/native test acceptance.',
-            ].join('\n');
-            async function publish() {
-              const response = await fetch(
-                'https://api.github.com/repos/Musnad-Tech-Official/mamoor/issues/12/comments',
-                {
-                  method: 'POST',
-                  redirect: 'error',
-                  signal: AbortSignal.timeout(20000),
-                  headers: {
-                    Authorization: 'Bearer ' + token,
-                    Accept: 'application/vnd.github+json',
-                    'X-GitHub-Api-Version': '2022-11-28',
-                    'Content-Type': 'application/json',
-                  },
-                  body: JSON.stringify({ body }),
-                }
-              );
-              console.log('GitHub API status: ' + response.status);
-              if (response.status !== 201) {
-                // Only fixed categories are logged; never print response text or headers.
-                let message = '';
-                try {
-                  const errorBody = await response.json();
-                  if (typeof errorBody?.message === 'string') {
-                    message = errorBody.message.toLowerCase();
-                  }
-                } catch {}
-                const permissions = response.headers.get('x-accepted-github-permissions') || '';
-                const permissionAdvertised = /(?:issues|pull_requests)=write/.test(permissions);
-                const category =
-                  response.status === 401 ? 'authentication' :
-                  response.headers.get('x-ratelimit-remaining') === '0' ? 'primary-rate-limit' :
-                  response.headers.has('retry-after') || /secondary rate limit|abuse detection/.test(message) ? 'secondary-rate-limit' :
-                  response.headers.has('x-github-sso') || /saml|single sign-on/.test(message) ? 'organization-sso' :
-                  /ip allow list|ip allowlist|ip address.*not allowed/.test(message) ? 'organization-ip-policy' :
-                  /resource not accessible by personal access token|resource not accessible by integration/.test(message) ? 'token-resource-access' :
-                  /personal access token.*(policy|restrict|blocked|approval|approved|prohibit)|organization.*(policy|restrict|blocked|approval)/.test(message) ? 'organization-token-policy' :
-                  /locked|conversation.*lock/.test(message) ? 'conversation-locked' :
-                  response.status === 404 ? 'resource-not-found-or-inaccessible' :
-                  response.status === 403 ? 'forbidden-unclassified' : 'unexpected-http';
-                console.error('GitHub rejection category: ' + category);
-                console.error('Expected write permission advertised: ' + (permissionAdvertised ? 'yes' : 'no'));
-                throw new Error('Report publication failed: HTTP ' + response.status);
-              }
-              const result = await response.json();
-              if (!Number.isSafeInteger(result.id)) {
-                throw new Error('Invalid comment receipt');
-              }
-              console.log('Published report comment ' + result.id);
-            }
-            publish().catch((error) => {
-              const code = error?.cause?.code;
-              const allowed = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
-              const kind = error?.name === 'TimeoutError' ? 'timeout' : allowed.includes(code) ? code : 'other';
-              console.error('Report publication failed; diagnostic: ' + kind);
-              process.exitCode = 1;
-            });
-            JS
+            trap cleanup EXIT
+            trap 'exit 124' TERM INT
+            "$adb" start-server
+            test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
+            printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
+            "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
+            pid=$!
+            booted=0
+            for n in $(seq 1 70); do
+              kill -0 "$pid"
+              if test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
+                booted=1
+                break
+              fi
+              if test "$((n % 10))" = 0; then echo ANDROID_BOOT_PENDING; fi
+              sleep 4
+            done
+            test "$booted" = 1
+            test "$(timeout 5s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            echo ANDROID_DISPOSABLE_BOOT_PASS
+            BASH
 
 workflows:
-  infrastructure-report-smoke:
+  infrastructure-android-readiness:
     jobs:
-      - verify-smoke:
-          name: verify-pass
-          scenario: pass
-          filters:
-            branches:
-              only: infra/test-env-001
-            tags:
-              ignore: /.*/
-      - verify-smoke:
-          name: verify-expected-failure
-          scenario: expected-failure
-          filters:
-            branches:
-              only: infra/test-env-001
-            tags:
-              ignore: /.*/
-      - validate-report:
-          name: validate-pass-report
-          scenario: pass
-          requires:
-            - verify-pass:
-                - success
-                - failed
-          filters:
-            branches:
-              only: infra/test-env-001
-            tags:
-              ignore: /.*/
-      - validate-report:
-          name: validate-failure-report
-          scenario: expected-failure
-          requires:
-            - verify-expected-failure:
-                - success
-                - failed
-          filters:
-            branches:
-              only: infra/test-env-001
-            tags:
-              ignore: /.*/
-      - publish-smoke-report:
-          context: MAMOOR_CI_REPORT
-          requires:
-            - validate-pass-report
-            - validate-failure-report
+      - android-executor-readiness:
           filters:
             branches:
               only: infra/test-env-001
