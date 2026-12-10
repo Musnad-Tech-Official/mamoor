@@ -1,6 +1,6 @@
 # Mamoor — agent instructions
 
-These repository instructions implement the ACES V3 workflow under MIG-002, effective only when the canonical FRAMEWORK_STATE is ACTIVE and the project migration is verified and accepted. Until then, do not execute under mixed or draft rules. They do not grant execution authority or supersede higher-priority security or platform rules.
+These repository instructions implement the ACES V4 workflow under MIG-004, effective only when the canonical FRAMEWORK_STATE is ACTIVE and the project migration is verified and accepted. Until then, do not execute under mixed or draft rules. They do not grant execution authority or supersede higher-priority security or platform rules.
 
 ## Authority and sources
 
@@ -28,5 +28,14 @@ The project is already registered in ACES. Preserve approved baselines and histo
 ## Delivery and review
 
 - Read back actual changed files and diff, verify acceptance criteria, run applicable checks and tests in the authorized environment, and report exact outcomes, failures, causes (confirmed or suspected), attempted remedies, actual fixes, retests, residual uncertainty and limitations. Include actual files/services affected, decisions, per-task and integrated batch evidence, applicable persistent-context compliance, and any human intervention evidence, distinguishing owner-reported outcomes from directly verified results. Record NOT_RUN where a required check has not run; never claim an unavailable test passed.
-- Perform self-review and required independent review. Provide commit and pull request evidence, residual risks, scope audit, and recovery information. G4 is distinct from merge authorization; do not merge automatically. G5 and explicit deployment authorization are distinct; G6 verifies production.
-- Stop at the authorized delivery boundary. Report in the project conversation and reconcile authoritative records after owner acceptance. Do not automatically execute the next task.
+- Perform self-review and required independent review. Provide commit and pull request evidence, residual risks, scope audit, and recovery information. G4 is distinct from merge authority; apply explicit prospective conditional acceptance and squash-merge authority only to its exact approved scope after all required checks and review. G5 and explicit deployment authorization are distinct; G6 verifies production.
+- Stop at the authorized delivery boundary. Persist factual results continuously, record acceptance separately under valid authority, report in the project conversation, and reconcile authoritative records. Do not automatically execute the next task.
+
+## V4 operational controls
+
+- Use one approved execution preview for its stated lifecycle. Verify scope, current assignment, risk, expiry, and affected G3 capabilities; reuse valid evidence. Infrastructure setup uses scoped readiness without circular dependencies. No standalone test engine is required: use qualified project-native CI and actual applicable tests.
+- Direct is the default. Delegated or Hybrid assignments require approved reassignment authority and verified capabilities. Separate immutable task scope from actor assignment; preserve checkpoints, prevent concurrent writes, and do not repeat unaffected work.
+- Persist private factual execution checkpoints before and after material mutations (INTENT, OBSERVED, RECONCILED, BLOCKED), including exact revision, authority, expected outcome, evidence and next safe action. On resume, inspect actual outcome before retrying. If safe durable recovery is unavailable, stop affected mutations. No private journal in this public repository.
+- Apply scoped owner-approved operational customizations and risk-based review. R1 self-review and R2 automated checks do not constitute independent review; where R3/R4 or critical assurance is required, obtain actual independent review or a valid bounded exception where permitted. Preserve owner-controlled policies and all mandatory tests; do not bypass prior execution restrictions.
+- Cloud-only, zero-cost development: qualify actual required trigger, execution, evidence retrieval, diagnosis, rerun and cleanup; verify applicable free eligibility and safeguards before chargeable operations. Stop unknown-cost or exhausted operations. GitHub Actions is primary; supplementary native runners require qualification. Do not reactivate retired hosted MATI infrastructure.
+- Preserve previous acceptance, exact evidence and project baselines. Revalidate only impacted capabilities and tests. Report failed and NOT_RUN checks separately; do not substitute exports, mocks or structural checks for required actual runtime proof.
