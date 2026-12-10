@@ -20,6 +20,7 @@ jobs:
             import plistlib
             import shutil
             import tempfile
+            import time
             import xml.etree.ElementTree as ET
             import re
             import subprocess
@@ -28,9 +29,14 @@ jobs:
             SWIFT_SOURCE = "import SwiftUI\n@main\nstruct ProbeApp: App {\n    @State private var passed = false\n    var body: some Scene {\n        WindowGroup {\n            VStack(spacing: 24) {\n                Text(passed ? \"Mamoor probe passed\" : \"Mamoor probe ready\")\n                Button(\"Run synthetic check\") { passed = true }\n                    .buttonStyle(.borderedProminent)\n            }.padding()\n        }\n    }\n}\n"
             FLOW_SOURCE = "appId: org.mamoor.infra.maestro\nname: Mamoor synthetic interaction\n---\n- launchApp\n- assertVisible: Mamoor probe ready\n- tapOn: Run synthetic check\n- assertVisible: Mamoor probe passed\n"
 
+            deadline = time.monotonic() + 14 * 60
+
             def call(*args, seconds=20):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, seconds)
                 return subprocess.run(
-                    list(args), check=True, timeout=seconds,
+                    list(args), check=True, timeout=min(seconds, remaining),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
                 ).stdout
 
@@ -42,6 +48,7 @@ jobs:
                         for d in devices if d["udid"] == device_id]
 
             def main():
+                global deadline
                 device = None
                 root = None
                 bundle = "org.mamoor.infra.maestro"
@@ -113,9 +120,12 @@ jobs:
                          "--silent", "--show-error", "--location", "--max-time", "150",
                          "https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.6.1/maestro.zip",
                          "-o", str(archive), seconds=155)
+                    actual = hashlib.sha256()
                     with archive.open("rb") as stream:
-                        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                            raise ValueError("archive digest")
+                        for chunk in iter(lambda: stream.read(1048576), b""):
+                            actual.update(chunk)
+                    if actual.hexdigest() != digest:
+                        raise ValueError("archive digest")
                     call("unzip", "-q", str(archive), "-d", str(root), seconds=60)
                     maestro = str(root / "maestro" / "bin" / "maestro")
                     if call(maestro, "--version", seconds=40).strip() != "2.6.1":
@@ -135,6 +145,8 @@ jobs:
                             "CFBundleName": "Mamoor Infra Probe",
                             "CFBundleDisplayName": "Mamoor Infra Probe",
                             "CFBundlePackageType": "APPL",
+                            "CFBundleInfoDictionaryVersion": "6.0",
+                            "LSRequiresIPhoneOS": True,
                             "CFBundleVersion": "1",
                             "CFBundleShortVersionString": "1.0",
                             "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
@@ -177,15 +189,18 @@ jobs:
                     print("IOS_MAESTRO_FAILED_" + stage + "_" +
                           ("TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "ERROR"))
                 finally:
+                    deadline = time.monotonic() + 120
                     try:
                         # Recover only the unique simulator created by this job, even after create timeout.
                         matches = [d for devices in inventory("devices")["devices"].values()
                                    for d in devices if d["name"] == name]
-                        if len(matches) > 1:
-                            raise ValueError("ambiguous ownership")
+                        if len(matches) > 1 or (result == 0 and len(matches) != 1):
+                            raise ValueError("ambiguous or missing ownership")
                         if matches:
                             target = matches[0]["udid"]
                             uuid.UUID(target)
+                            if device is not None and target != device:
+                                raise ValueError("ownership mismatch")
                             if installed:
                                 try:
                                     call("xcrun", "simctl", "uninstall", target, bundle, seconds=30)
