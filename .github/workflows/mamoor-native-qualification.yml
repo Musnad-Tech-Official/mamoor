@@ -1,11 +1,12 @@
-name: Mamoor native runner qualification
+name: Mamoor native qualification - Android UI
 
 on:
   push:
     branches: [qualification/mamoor-native-v1]
     paths: [.github/workflows/mamoor-native-qualification.yml]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: mamoor-native-runner-qualification
@@ -14,9 +15,20 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 55
+    env:
+      CI: 'true'
+      EXPO_NO_DOTENV: '1'
+      MAESTRO_CLI_NO_ANALYTICS: 'true'
     steps:
-      - name: Boot and remove a disposable Android emulator
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Build, run and remove disposable Android UI fixture
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -33,10 +45,23 @@ jobs:
           serial=emulator-5554
           port=5554
           pid=''
+          bundle=org.mamoor.batch007.uiprobe
+          installed=0
+          fixture_prepared=0
+          repo="$GITHUB_WORKSPACE"
+          report="$RUNNER_TEMP/mamoor-android-junit.xml"
+          rm -f -- "$report"
           cleanup() {
             local prior=$? clean=0
             trap - EXIT
             set +e
+            if (( installed == 1 )); then
+              timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle" >/dev/null 2>&1 || true
+              timeout 25 "$adb" -s "$serial" uninstall "$bundle" || clean=1
+              remaining="$(timeout 10 "$adb" -s "$serial" shell pm list packages "$bundle")" || clean=1
+              grep -q "^package:$bundle" <<<"$remaining" && clean=1
+              if (( clean == 0 )); then echo ANDROID_FIXTURE_UNINSTALLED; fi
+            fi
             if [[ -n "$pid" ]]; then
               timeout 12 "$adb" -s "$serial" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
               for _ in {1..10}; do
@@ -55,6 +80,14 @@ jobs:
               sudo -n setfacl --restore="$work/kvm.acl" || clean=1
               getfacl -p /dev/kvm | cmp -s - "$work/kvm.acl" || clean=1
             fi
+            if (( fixture_prepared == 1 )); then
+              cd "$repo" || clean=1
+              cp "$work/entry.tsx" apps/universal/src/app/index.tsx || clean=1
+              cp "$work/app.json" apps/universal/app.json || clean=1
+              rm -rf -- apps/universal/android || clean=1
+              [[ ! -e apps/universal/android ]] || clean=1
+              git diff --exit-code -- apps/universal/src/app/index.tsx apps/universal/app.json pnpm-lock.yaml || clean=1
+            fi
             rm -rf -- "$work" || clean=1
             [[ ! -e "$work" ]] || clean=1
             if (( clean == 0 )); then
@@ -67,6 +100,48 @@ jobs:
           }
           trap cleanup EXIT
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
+          cd "$repo"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 871c34c7e2feebf01a8abaaeaf87b0444e9a9196
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 8a8ce0cfb1ee8966285a489c8743ceec0a70ddfa
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          test ! -e apps/universal/.env.local
+          test ! -e apps/universal/android
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$work/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$work/tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+          cp apps/universal/src/app/index.tsx "$work/entry.tsx"
+          cp apps/universal/app.json "$work/app.json"
+          fixture_prepared=1
+          cp apps/universal/tests/native-ui-probe.tsx.txt apps/universal/src/app/index.tsx
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('apps/universal/app.json')
+          d = json.loads(p.read_text())
+          d['expo']['android'] = {'package': 'org.mamoor.batch007.uiprobe'}
+          p.write_text(json.dumps(d))
+          PY
+          pnpm run typecheck
+          pnpm --filter @mamoor/universal exec expo prebuild --platform android --no-install
+          (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease --no-daemon)
+          apk=apps/universal/android/app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          sha256sum "$apk"
+          echo ANDROID_FIXTURE_BUILD_PASS
+          curl --fail --silent --show-error --location --max-time 180 --output "$work/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/maestro.zip
+          curl --fail --silent --show-error --location --max-time 30 --output "$work/checksums.txt" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/checksums_sha256.txt
+          expected=3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b
+          grep -Eq "^$expected[[:space:]]+\*?maestro\.zip$" "$work/checksums.txt"
+          printf '%s  %s\n' "$expected" "$work/maestro.zip" | sha256sum -c -
+          unzip -q "$work/maestro.zip" -d "$work"
+          maestro="$work/maestro/bin/maestro"
+          test -x "$maestro"
+          test "$("$maestro" --version)" = 2.6.1
+          echo MAESTRO_PIN_VERIFIED
           if [[ ! -c /dev/kvm ]]; then
             echo 'ANDROID_KVM_DEVICE_MISSING'
             exit 1
@@ -125,6 +200,7 @@ jobs:
           timeout 45 "$avdmanager" create avd -n mamoor-qualification -k "$image" <<<no
           "$emulator" -avd mamoor-qualification -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$work/emulator.log" 2>&1 &
           pid=$!
+          boot_ready=0
           deadline=$((SECONDS + 420))
           while (( SECONDS < deadline )); do
             if ! kill -0 "$pid" 2>/dev/null; then
@@ -137,15 +213,53 @@ jobs:
               api="$(timeout 8 "$adb" -s "$serial" shell getprop ro.build.version.sdk)"
               test "${api//$'\r'/}" = 35
               echo 'ANDROID_BOOT_READY API=35'
-              exit 0
+              boot_ready=1
+              break
             fi
             sleep 4
           done
-          tail -30 "$work/emulator.log"
-          echo 'ANDROID_BOOT_TIMEOUT'
-          exit 1
+          if (( boot_ready != 1 )); then
+            tail -30 "$work/emulator.log"
+            echo ANDROID_BOOT_TIMEOUT
+            exit 1
+          fi
+          timeout 20 "$adb" -s "$serial" shell input keyevent 82
+          installed=1
+          timeout 120 "$adb" -s "$serial" install "$apk"
+          timeout 10 "$adb" -s "$serial" shell pm path "$bundle" | grep -q '^package:'
+          echo ANDROID_FIXTURE_INSTALL_PASS
+          timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml
+          test -s "$report"
+          python3 - "$report" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter('testcase'))
+          assert cases, 'No JUnit test cases'
+          assert all(c.find('failure') is None and c.find('error') is None and c.find('skipped') is None for c in cases), 'Nonpassing JUnit cases'
+          for suite in root.iter('testsuite'):
+              assert all(int(suite.get(k, '0')) == 0 for k in ('failures', 'errors', 'skipped'))
+          print(f'ANDROID_MAESTRO_JUNIT_PASS cases={len(cases)}')
+          PY
+          sha256sum "$report"
+          echo ANDROID_MAESTRO_FLOW_PASS
+      - name: Retain synthetic JUnit report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mamoor-android-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mamoor-android-junit.xml
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Remove temporary JUnit file
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "$RUNNER_TEMP/mamoor-android-junit.xml"
+          test ! -e "$RUNNER_TEMP/mamoor-android-junit.xml"
+          echo ANDROID_JUNIT_TEMP_REMOVED
 
   ios:
+    if: ${{ false }} # Android-only phase; retain previously qualified iOS job
     runs-on: macos-15
     timeout-minutes: 12
     steps:
