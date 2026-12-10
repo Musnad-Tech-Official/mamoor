@@ -3,7 +3,7 @@ name: MATI - isolated Auth lifecycle
 # Never grant this workflow hosted credentials or a deployment environment.
 on:
   push:
-    branches: [main, 'batch/EXEC-BATCH-006']
+    branches: [main]
     paths:
       - '.github/workflows/mati-auth.yml'
       - 'apps/universal/src/lib/auth/**'
@@ -11,6 +11,8 @@ on:
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
       - 'packages/auth-bff/**'
       - 'tools/mati/local-mail-template.py'
       - 'package.json'
@@ -24,6 +26,8 @@ on:
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
       - 'packages/auth-bff/**'
       - 'tools/mati/local-mail-template.py'
       - 'package.json'
@@ -189,6 +193,30 @@ jobs:
           fi
           supabase status -o json >"$RUNNER_TEMP/mati-status.json" 2>>"$RUNNER_TEMP/mati-start.log"
           echo MATI_STACK_STARTED
+          # Exercise the approved foundation migration and test only on this fresh local stack.
+          node --input-type=module - "$RUNNER_TEMP/mati-status.json" "$repo" <<'MATI_DB'
+          import { readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { join } from 'node:path';
+
+          try {
+            const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+            const db = new URL(status.DB_URL);
+            if (db.protocol !== 'postgresql:' || !['127.0.0.1', 'localhost'].includes(db.hostname) ||
+                db.port !== '54322' || db.pathname !== '/postgres' || db.username !== 'postgres' ||
+                !db.password || db.search || db.hash) throw Error('local database required');
+            const repo = process.argv[3];
+            const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000 };
+            const args = ['-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', status.DB_URL];
+            execFileSync('psql', [...args, '-f', join(repo, 'supabase/migrations/20261130105734_foundation_init.sql')], options);
+            const result = execFileSync('psql', [...args, '-f', join(repo, 'supabase/tests/foundation.test.sql')], options);
+            if (!result.split(/\r?\n/).includes('FOUNDATION_RLS_PASS|t')) throw Error('foundation evidence missing');
+            process.stdout.write('MATI_FOUNDATION_RLS_AND_ROLLBACK_PASS\n');
+          } catch {
+            process.stdout.write('MATI_FOUNDATION_RLS_FAILED\n');
+            process.exitCode = 1;
+          }
+          MATI_DB
           python3 "$repo/tools/mati/local-mail-template.py" prepare "$repo/packages/auth-bff/email" "$RUNNER_TEMP"
           for attempt in $(seq 1 30); do
             if curl -fsS --max-time 2 http://127.0.0.1:54321/auth/v1/health >/dev/null 2>&1; then
