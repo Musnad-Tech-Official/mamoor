@@ -216,6 +216,7 @@ jobs:
             echo ANDROID_SETUP_STAGE_SDK
             sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
             test -n "$sdk"
+            export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
             emulator="$sdk/emulator/emulator"
             adb="$sdk/platform-tools/adb"
             avdmanager="$(command -v avdmanager)"
@@ -291,7 +292,27 @@ jobs:
             echo ANDROID_ADB_STANDARD_PORT_READY
             test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
             echo ANDROID_SETUP_STAGE_AVD
-            printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
+            printf 'no\n' > "$root/avd-answer.txt"
+            avd_rc=0
+            timeout --kill-after=5s 90s "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd" < "$root/avd-answer.txt" > "$root/avd-create.log" 2>&1 || avd_rc=$?
+            if test "$avd_rc" -ne 0; then
+              if test "$avd_rc" = 124 || test "$avd_rc" = 137; then
+                echo ANDROID_AVD_FAILURE_TIMEOUT
+              elif grep -Eiq 'No space left|Permission denied|Read-only file system|Failed to create directory|already exists' "$root/avd-create.log"; then
+                echo ANDROID_AVD_FAILURE_FILESYSTEM
+              elif grep -Eiq 'Package path is not valid|Valid system image paths|System image.*not found|Unable to find.*system image' "$root/avd-create.log"; then
+                echo ANDROID_AVD_FAILURE_PACKAGE
+              elif grep -Eiq 'hardware profile|device definition|invalid device|invalid ABI' "$root/avd-create.log"; then
+                echo ANDROID_AVD_FAILURE_PROFILE
+              else
+                echo ANDROID_AVD_FAILURE_OTHER
+              fi
+              exit "$avd_rc"
+            fi
+            if ! test -s "$ANDROID_AVD_HOME/mamoor-infra.avd/config.ini" || ! "$emulator" -list-avds | grep -Fxq mamoor-infra; then
+              echo ANDROID_AVD_FAILURE_VERIFICATION
+              exit 1
+            fi
             echo ANDROID_AVD_CREATED
             "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
             pid=$!
@@ -442,6 +463,16 @@ jobs:
                 stage=failed-cli
               elif grep -Fxq 'ANDROID_AVD_CREATED' "$log"; then
                 stage=failed-boot
+              elif grep -Fxq 'ANDROID_AVD_FAILURE_TIMEOUT' "$log"; then
+                stage=failed-avd-timeout
+              elif grep -Fxq 'ANDROID_AVD_FAILURE_FILESYSTEM' "$log"; then
+                stage=failed-avd-filesystem
+              elif grep -Fxq 'ANDROID_AVD_FAILURE_PACKAGE' "$log"; then
+                stage=failed-avd-package
+              elif grep -Fxq 'ANDROID_AVD_FAILURE_PROFILE' "$log"; then
+                stage=failed-avd-profile
+              elif grep -Fxq 'ANDROID_AVD_FAILURE_VERIFICATION' "$log"; then
+                stage=failed-avd-verification
               elif grep -Fxq 'ANDROID_SETUP_STAGE_AVD' "$log"; then
                 stage=failed-avd
               elif grep -Fxq 'ANDROID_SETUP_STAGE_ADB' "$log"; then
@@ -758,7 +789,7 @@ jobs:
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
             const results = ['android','ios'].map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
@@ -789,7 +820,7 @@ jobs:
             const revision = process.env.EXPECTED_REVISION;
             if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('Invalid revision');
             const root = '/tmp/mamoor-native-report/';
-            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
+            const stages = new Set(['qualified','failed-setup','failed-sdk','failed-acceleration','failed-image','failed-adb','failed-avd','failed-avd-timeout','failed-avd-filesystem','failed-avd-package','failed-avd-profile','failed-avd-verification','failed-boot','failed-cli','failed-build','failed-install','failed-ui','failed-cleanup']);
             const results = ['android','ios'].map(platform => {
               const file = root + platform + '.txt';
               const stat = fs.lstatSync(file);
