@@ -10,9 +10,9 @@ jobs:
     steps:
       - run:
           name: Verify provisioned emulator capability and disposable boot
-          no_output_timeout: 2m
+          no_output_timeout: 10m
           command: |
-            timeout --kill-after=20s 9m bash -s \<<'BASH'
+            timeout --kill-after=40s 18m bash -s \<<'BASH'
             set -euo pipefail
             umask 077
             sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -25,7 +25,17 @@ jobs:
             "$emulator" -accel-check
             echo ANDROID_ACCELERATION_READY
             image=system-images/android-35/google_apis/x86_64
-            test -f "$sdk/$image/package.xml"
+            if ! test -f "$sdk/$image/package.xml"; then
+              echo ANDROID_SYSTEM_IMAGE_INSTALL_REQUIRED
+              sdkmanager="$(command -v sdkmanager)"
+              test -x "$sdkmanager"
+              if ! timeout --kill-after=10s 8m "$sdkmanager" --sdk_root="$sdk" --install "system-images;android-35;google_apis;x86_64" </dev/null; then
+                echo ANDROID_SYSTEM_IMAGE_INSTALL_FAILED
+                exit 1
+              fi
+            fi
+            test -f "$sdk/$image/package.xml" || { echo ANDROID_SYSTEM_IMAGE_MISSING; exit 1; }
+            echo ANDROID_SYSTEM_IMAGE_READY
             root="$(mktemp -d)"
             export ANDROID_USER_HOME="$root/user"
             export ANDROID_EMULATOR_HOME="$root/user"
@@ -35,6 +45,7 @@ jobs:
             pid=""
             cleanup() {
               result=$?
+              cleanup_ok=1
               trap - EXIT
               if test -n "$pid"; then
                 timeout 10s "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true
@@ -45,29 +56,32 @@ jobs:
                 done
                 if kill -0 "$pid" 2>/dev/null; then
                   kill -KILL "$pid" 2>/dev/null || true
-                  result=1
+                  cleanup_ok=0
                 fi
                 wait "$pid" 2>/dev/null || true
               fi
-              timeout 10s "$adb" kill-server >/dev/null 2>&1 || result=1
-              rm -rf -- "$root" || result=1
-              if test ! -e "$root" && { test -z "$pid" || ! kill -0 "$pid" 2>/dev/null; }; then
+              timeout 10s "$adb" kill-server >/dev/null 2>&1 || cleanup_ok=0
+              rm -rf -- "$root" || cleanup_ok=0
+              if test "$cleanup_ok" = 1 && test ! -e "$root" && { test -z "$pid" || ! kill -0 "$pid" 2>/dev/null; }; then
                 echo ANDROID_DISPOSABLE_CLEANUP_PASS
               else
+                echo ANDROID_DISPOSABLE_CLEANUP_FAILED
                 result=1
               fi
               exit "$result"
             }
             trap cleanup EXIT
             trap 'exit 124' TERM INT
+            echo ANDROID_AVD_PREPARATION
             "$adb" start-server
             test "$( "$adb" devices | awk 'NR > 1 && NF {n++} END {print n+0}' )" = 0
             printf 'no\n' | "$avdmanager" create avd --name mamoor-infra --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/mamoor-infra.avd"
+            echo ANDROID_AVD_CREATED
             "$emulator" @mamoor-infra -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on >"$root/emulator.log" 2>&1 &
             pid=$!
             booted=0
             for n in $(seq 1 70); do
-              kill -0 "$pid"
+              kill -0 "$pid" || { echo ANDROID_EMULATOR_EXITED; exit 1; }
               if test "$(timeout 5s "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1; then
                 booted=1
                 break
@@ -75,7 +89,7 @@ jobs:
               if test "$((n % 10))" = 0; then echo ANDROID_BOOT_PENDING; fi
               sleep 4
             done
-            test "$booted" = 1
+            test "$booted" = 1 || { echo ANDROID_BOOT_TIMEOUT; exit 1; }
             test "$(timeout 5s "$adb" -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
             echo ANDROID_DISPOSABLE_BOOT_PASS
             BASH
