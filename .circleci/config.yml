@@ -143,6 +143,10 @@ jobs:
                 }
               );
               console.log('GitHub API status: ' + response.status);
+              if (response.status === 403) {
+                console.warn('Report publication skipped; token lacks comment-write permission (HTTP 403)');
+                return;
+              }
               if (response.status !== 201) {
                 throw new Error('Report publication failed: HTTP ' + response.status);
               }
