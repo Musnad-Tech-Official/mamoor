@@ -129,7 +129,20 @@ jobs:
           PY
           pnpm run typecheck
           pnpm --filter @mamoor/universal exec expo prebuild --platform android --no-install
-          (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon)
+          java -version
+          if (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight.log" 2>&1; then
+            echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
+          else
+            cat "$work/gradle-preflight.log"
+            if ! grep -Fq "Plugin [id: 'org.gradle.toolchains.foojay-resolver-convention', version: '1.0.0'] was not found" "$work/gradle-preflight.log"; then
+              exit 1
+            fi
+            echo GRADLE_PLUGIN_RESOLUTION_RETRY_ONCE
+            sleep 15
+            (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace --refresh-dependencies)
+            echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
+          fi
+          (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --stacktrace)
           apk=apps/universal/android/app/build/outputs/apk/release/app-release.apk
           test -s "$apk"
           sha256sum "$apk"
