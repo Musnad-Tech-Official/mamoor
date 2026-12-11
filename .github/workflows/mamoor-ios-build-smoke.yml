@@ -157,7 +157,53 @@ jobs:
           grep -Eq '^org\.mamoor\.batch007\.iosprobe: [0-9]+$' "$work/recheck.txt"
           echo IOS_APPLICATION_LAUNCH_PASS
           xcrun simctl terminate "$device" "$bundle"
-          gtimeout 600 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml
+          if gtimeout 600 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
+            :
+          else
+              diag_rc=$?
+              if ! python3 - "$work/debug" <<'IOS_DIAG_PY'
+          import pathlib
+          import re
+          import sys
+          
+          root = pathlib.Path(sys.argv[1])
+          logs = sorted(
+              (p for p in root.rglob('maestro.log') if p.is_file() and not p.is_symlink()),
+              key=lambda p: p.stat().st_mtime_ns,
+          )
+          if not logs or logs[-1].stat().st_size > 16 * 1024 * 1024:
+              print('IOS_MAESTRO_COMMAND_SUMMARY_UNAVAILABLE')
+          else:
+              matcher = re.compile(r'MaestroCommandRunner\s+-\s+(.*) (RUNNING|COMPLETED|FAILED|SKIPPED)$')
+              selector = re.compile(r'\bauth-(heading|email|password|submit|activate|forgot|reset|back|verified|language|token|code)\b')
+              started = completed = failed = skipped = 0
+              last_started = last_failed = 'none'
+              for line in logs[-1].read_text(encoding='utf-8', errors='replace').splitlines():
+                  rec = matcher.search(line)
+                  if not rec:
+                      continue
+                  command, status = rec.groups()
+                  key = selector.search(command)
+                  safe_id = key[0] if key else 'unclassified'
+                  if status == 'RUNNING':
+                      started += 1
+                      last_started = safe_id
+                  elif status == 'COMPLETED':
+                      completed += 1
+                  elif status == 'FAILED':
+                      failed += 1
+                      last_failed = safe_id
+                  else:
+                      skipped += 1
+              print('IOS_MAESTRO_COMMAND_SUMMARY', f'started={started}', f'completed={completed}',
+                    f'failed={failed}', f'skipped={skipped}', f'last_started={last_started}',
+                    f'last_failed={last_failed}')
+          IOS_DIAG_PY
+              then
+                echo IOS_MAESTRO_COMMAND_SUMMARY_UNAVAILABLE
+              fi
+              exit "$diag_rc"
+          fi
           test -s "$report"
           python3 - "$report" <<'PY'
           import sys, xml.etree.ElementTree as ET

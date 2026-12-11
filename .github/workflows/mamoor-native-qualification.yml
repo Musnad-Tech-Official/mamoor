@@ -3,7 +3,9 @@ name: Mamoor native qualification - Android UI
 on:
   push:
     branches: [qualification/mamoor-native-v1]
-    paths: [.github/workflows/mamoor-native-qualification.yml]
+    paths:
+      - .github/workflows/mamoor-native-qualification.yml
+      - apps/universal/src/components/auth/AuthScreen.tsx
 
 permissions:
   contents: read

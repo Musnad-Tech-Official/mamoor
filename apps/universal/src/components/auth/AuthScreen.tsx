@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -109,6 +110,8 @@ export function AuthScreen({
 }) {
   const { colors } = useTheme();
   const fontStatus = useFontStatus();
+  const { height } = useWindowDimensions();
+  const compactAndroid = Platform.OS === 'android' && height < 700;
   const [language, setLanguage] = useState<'ar' | 'en'>('ar');
   const [state, setState] = useState<IdentityState>({ kind: 'blocked' });
   const [mode, setMode] = useState<Mode>(
@@ -394,9 +397,18 @@ export function AuthScreen({
       <ScrollView
         keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[
+          styles.scroll,
+          compactAndroid && styles.scrollCompact,
+        ]}
       >
-        <View style={[styles.panel, { backgroundColor: colors.surface }]}>
+        <View
+          style={[
+            styles.panel,
+            compactAndroid && styles.panelCompact,
+            { backgroundColor: colors.surface },
+          ]}
+        >
           <Pressable
             testID="auth-language"
             accessibilityRole="button"
@@ -609,6 +621,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: spacing[4],
   },
+  scrollCompact: { justifyContent: 'flex-start', paddingVertical: spacing[2] },
   panel: {
     width: '100%',
     maxWidth: 480,
@@ -616,6 +629,7 @@ const styles = StyleSheet.create({
     padding: spacing[4],
     gap: spacing[3],
   },
+  panelCompact: { paddingVertical: spacing[2], gap: spacing[2] },
   language: {
     minHeight: control.touchTarget,
     textAlign: 'center',
