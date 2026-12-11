@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/mamoor-ios-build-smoke.yml
       - apps/universal/src/components/auth/AuthScreen.tsx
+      - apps/universal/tests/maestro/auth-ui.yaml
+      - apps/universal/tests/native-ui-probe.tsx.txt
 permissions:
   contents: read
 jobs:
