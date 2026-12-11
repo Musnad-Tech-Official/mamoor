@@ -56,7 +56,7 @@ jobs:
           echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 5950e52a5c8825c58ff47a82698de02da4d72c44
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 915a93e99be5f865b93172f86578a81c26d26bb8
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
