@@ -3,6 +3,7 @@ import { control, fontFamily, radii, spacing, typeScale } from '@mamoor/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppState,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -391,6 +392,7 @@ export function AuthScreen({
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <ScrollView
+        keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.scroll}
       >
