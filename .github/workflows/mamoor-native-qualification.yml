@@ -154,6 +154,26 @@ jobs:
           test "$(pnpm --version)" = 11.29.0
           pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
           git diff --exit-code -- pnpm-lock.yaml
+          # The pinned RN 0.86.3 included build checks Maven Central before the
+          # Gradle Plugin Portal for Foojay 1.0.0. Maven Central may return 429
+          # for its absent plugin marker; use the authoritative plugin portal first.
+          python3 - <<'FOOJAY_REPO_PY'
+          from pathlib import Path
+          matches = list(Path('node_modules/.pnpm').glob(
+              '@react-native+gradle-plugin@0.86.3/node_modules/@react-native/gradle-plugin/settings.gradle.kts'
+          ))
+          assert len(matches) == 1, 'Expected exactly one pinned RN Gradle settings file'
+          path = matches[0]
+          original = path.read_text()
+          before = '    mavenCentral()\n    google()\n    gradlePluginPortal()'
+          after = '    gradlePluginPortal()\n    google()\n    mavenCentral()'
+          assert original.count(before) == 1
+          assert original.count('id("org.gradle.toolchains.foojay-resolver-convention").version("1.0.0")') == 1
+          updated = original.replace(before, after)
+          assert updated.replace(after, before) == original
+          path.write_text(updated)
+          print('ANDROID_FOOJAY_PLUGIN_PORTAL_FIRST_PASS')
+          FOOJAY_REPO_PY
           cp apps/universal/src/app/index.tsx "$work/entry.tsx"
           cp apps/universal/app.json "$work/app.json"
           fixture_prepared=1
@@ -169,18 +189,11 @@ jobs:
           pnpm run typecheck
           pnpm --filter @mamoor/universal exec expo prebuild --platform android --no-install
           java -version
-          if (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight.log" 2>&1; then
-            echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
-          else
+          if ! (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight.log" 2>&1; then
             cat "$work/gradle-preflight.log"
-            if ! grep -Fq "Plugin [id: 'org.gradle.toolchains.foojay-resolver-convention', version: '1.0.0'] was not found" "$work/gradle-preflight.log"; then
-              exit 1
-            fi
-            echo GRADLE_PLUGIN_RESOLUTION_RETRY_ONCE
-            sleep 15
-            (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace --refresh-dependencies)
-            echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
+            exit 1
           fi
+          echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
           (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --stacktrace)
           apk=apps/universal/android/app/build/outputs/apk/release/app-release.apk
           test -s "$apk"
