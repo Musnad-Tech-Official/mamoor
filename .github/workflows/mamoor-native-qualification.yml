@@ -53,6 +53,18 @@ jobs:
           repo="$GITHUB_WORKSPACE"
           report="$RUNNER_TEMP/mamoor-android-junit.xml"
           rm -f -- "$report"
+          verify_adb_detached() {
+            local attempt listing
+            for (( attempt=1; attempt<=5; attempt++ )); do
+              if listing="$(timeout 5 "$adb" devices)" &&
+                grep -Fxq 'List of devices attached' <<<"$listing" &&
+                ! awk -v serial="$serial" '$1 == serial { found=1 } END { exit !found }' <<<"$listing"; then
+                return 0
+              fi
+              if (( attempt < 5 )); then sleep 2; fi
+            done
+            return 1
+          }
           cleanup() {
             local prior=$? clean=0
             trap - EXIT
@@ -74,13 +86,27 @@ jobs:
                 kill -KILL "$pid" 2>/dev/null || clean=1
               fi
               wait "$pid" 2>/dev/null || true
-              kill -0 "$pid" 2>/dev/null && clean=1
-              devices="$(timeout 10 "$adb" devices)" || clean=1
-              grep -q '^emulator-5554[[:space:]]' <<<"$devices" && clean=1
+              if kill -0 "$pid" 2>/dev/null; then
+                echo ANDROID_CLEANUP_PROCESS_FAIL >&2
+                clean=1
+              else
+                echo ANDROID_CLEANUP_PROCESS_PASS
+              fi
+              if verify_adb_detached; then
+                echo ANDROID_CLEANUP_ADB_PASS
+              else
+                echo ANDROID_CLEANUP_ADB_FAIL >&2
+                clean=1
+              fi
             fi
             if [[ -s "$work/kvm.acl" ]]; then
-              sudo -n setfacl --restore="$work/kvm.acl" || clean=1
-              getfacl -p /dev/kvm | cmp -s - "$work/kvm.acl" || clean=1
+              if sudo -n setfacl --restore="$work/kvm.acl" &&
+                getfacl -p /dev/kvm | cmp -s - "$work/kvm.acl"; then
+                echo ANDROID_CLEANUP_KVM_ACL_PASS
+              else
+                echo ANDROID_CLEANUP_KVM_ACL_FAIL >&2
+                clean=1
+              fi
             fi
             if (( fixture_prepared == 1 )); then
               cd "$repo" || clean=1
@@ -88,10 +114,21 @@ jobs:
               cp "$work/app.json" apps/universal/app.json || clean=1
               rm -rf -- apps/universal/android || clean=1
               [[ ! -e apps/universal/android ]] || clean=1
-              git diff --exit-code -- apps/universal/src/app/index.tsx apps/universal/app.json pnpm-lock.yaml || clean=1
+              if git diff --quiet -- apps/universal/src/app/index.tsx apps/universal/app.json pnpm-lock.yaml &&
+                [[ ! -e apps/universal/android ]]; then
+                echo ANDROID_CLEANUP_FIXTURE_TREE_PASS
+              else
+                echo ANDROID_CLEANUP_FIXTURE_TREE_FAIL >&2
+                clean=1
+              fi
             fi
             rm -rf -- "$work" || clean=1
-            [[ ! -e "$work" ]] || clean=1
+            if [[ ! -e "$work" ]]; then
+              echo ANDROID_CLEANUP_SCRATCH_PASS
+            else
+              echo ANDROID_CLEANUP_SCRATCH_FAIL >&2
+              clean=1
+            fi
             if (( clean == 0 )); then
               echo 'ANDROID_TEMP_RESOURCES_REMOVED'
             else
