@@ -143,7 +143,7 @@ jobs:
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 1e510902c56f1ad96f9760ad80004050aa05eeb6
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = aacf665d9839a6b5b6034c378b8e0ec312e157b9
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
