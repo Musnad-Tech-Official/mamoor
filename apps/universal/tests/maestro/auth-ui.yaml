@@ -459,24 +459,7 @@ appId: ${APP_ID}
     direction: DOWN
     timeout: 12000
     visibilityPercentage: 100
-# Android backspaces act before the caret; select all before replacing existing text.
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - longPressOn:
-          id: auth-email
-      - tapOn:
-          text: '(?i)^select all$'
-      - eraseText: 1
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - tapOn:
-          id: auth-email
-      - eraseText: 64
-- inputText: 'probe@example.test'
+# Recovery and sign-in share the same email state; verify the carried value on Android.
 - runFlow:
     when:
       platform: Android
@@ -484,6 +467,14 @@ appId: ${APP_ID}
       - assertVisible:
           id: auth-email
           text: '^probe@example\.test$'
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: auth-email
+      - eraseText: 64
+      - inputText: 'probe@example.test'
 - scrollUntilVisible:
     element:
       id: auth-password
