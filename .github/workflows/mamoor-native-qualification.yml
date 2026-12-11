@@ -127,7 +127,7 @@ jobs:
           PY
           pnpm run typecheck
           pnpm --filter @mamoor/universal exec expo prebuild --platform android --no-install
-          (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease --no-daemon)
+          (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon)
           apk=apps/universal/android/app/build/outputs/apk/release/app-release.apk
           test -s "$apk"
           sha256sum "$apk"
@@ -228,7 +228,44 @@ jobs:
           timeout 120 "$adb" -s "$serial" install "$apk"
           timeout 10 "$adb" -s "$serial" shell pm path "$bundle" | grep -q '^package:'
           echo ANDROID_FIXTURE_INSTALL_PASS
-          timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml
+          launch_diagnostics() {
+            echo ANDROID_LAUNCH_DIAGNOSTICS
+            timeout 10 "$adb" -s "$serial" shell pidof "$bundle" || true
+            timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | tail -8 || true
+            timeout 10 "$adb" -s "$serial" logcat -d -t 250 -s AndroidRuntime:E ReactNativeJS:E ActivityTaskManager:W | tail -80 || true
+          }
+          timeout 20 "$adb" -s "$serial" shell input keyevent KEYCODE_WAKEUP
+          timeout 20 "$adb" -s "$serial" shell wm dismiss-keyguard
+          activity="$(timeout 15 "$adb" -s "$serial" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$bundle" | tr -d '\r' | tail -1)"
+          if [[ "$activity" != "$bundle/"* ]]; then
+            echo ANDROID_LAUNCHER_ACTIVITY_NOT_FOUND
+            launch_diagnostics
+            exit 1
+          fi
+          echo "ANDROID_LAUNCHER_ACTIVITY=$activity"
+          timeout 15 "$adb" -s "$serial" logcat -c
+          if ! timeout 45 "$adb" -s "$serial" shell am start -W -n "$activity" >"$work/launch.txt" 2>&1; then
+            cat "$work/launch.txt"
+            launch_diagnostics
+            exit 1
+          fi
+          cat "$work/launch.txt"
+          if ! grep -q "Status: ok" "$work/launch.txt"; then launch_diagnostics; exit 1; fi
+          sleep 5
+          if ! timeout 10 "$adb" -s "$serial" shell pidof "$bundle"; then launch_diagnostics; exit 1; fi
+          if ! timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"; then launch_diagnostics; exit 1; fi
+          echo ANDROID_FIXTURE_ADB_LAUNCH_PASS
+          timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
+          if timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
+            echo ANDROID_MAESTRO_EXIT_OK
+          else
+            status=$?
+            launch_diagnostics
+            if [[ -d "$work/debug" ]]; then
+              find "$work/debug" -type f -name "*.log" -exec grep -H -E "Unable to launch app|Exception:|Caused by:|Activity not started|SecurityException" {} + | tail -40 || true
+            fi
+            exit "$status"
+          fi
           test -s "$report"
           python3 - "$report" <<'PY'
           import sys, xml.etree.ElementTree as ET
