@@ -144,7 +144,7 @@ jobs:
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 1e510902c56f1ad96f9760ad80004050aa05eeb6
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 8a8ce0cfb1ee8966285a489c8743ceec0a70ddfa
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 0e5fde6ecb2b5390a86994dbf1ef674b4d3b8e72
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -315,6 +315,10 @@ jobs:
           else
             status=$?
             launch_diagnostics
+            # Copy only bounded fixed counters from the disposable fixture's JS log.
+            timeout 10 "$adb" -s "$serial" logcat -d -t 600 -s ReactNativeJS:I |
+              grep -Eo 'MAMOOR_FIXTURE_TRACE_READY|MAMOOR_FIXTURE_SIGN_IN email_match=[01] password_match=[01]' |
+              tail -n 8 || true
             # Retain only synthetic auth resource IDs, bounds and visibility-related attributes.
             if timeout 15 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-auth-diagnostic.xml >/dev/null 2>&1; then
               timeout 10 "$adb" -s "$serial" shell cat /sdcard/mamoor-auth-diagnostic.xml >"$work/hierarchy.xml" || true

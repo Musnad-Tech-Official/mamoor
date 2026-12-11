@@ -3,6 +3,8 @@ import { AuthScreen } from '../components/auth/AuthScreen';
 import { createIdentityController } from '../lib/auth/controller';
 import type { AuthScreenActions } from '../lib/auth/actions';
 
+console.info('MAMOOR_FIXTURE_TRACE_READY');
+
 const userId = '11111111-1111-4111-8111-111111111111';
 const factorId = '22222222-2222-4222-8222-222222222222';
 let signedIn = false;
@@ -10,7 +12,13 @@ let enrolled = false;
 let elevated = false;
 const identity = createIdentityController({
   async signIn(email, password) {
-    signedIn = email === 'probe@example.test' && password === 'ProbePass1234';
+    const emailMatches = email === 'probe@example.test';
+    const passwordMatches = password === 'ProbePass1234';
+    signedIn = emailMatches && passwordMatches;
+    // Disposable fixture only: never record the supplied field values.
+    console.info(
+      `MAMOOR_FIXTURE_SIGN_IN email_match=${Number(emailMatches)} password_match=${Number(passwordMatches)}`,
+    );
     return signedIn ? { kind: 'verified', userId } : { kind: 'signed-out' };
   },
   async restore() {

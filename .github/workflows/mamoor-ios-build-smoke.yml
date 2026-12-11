@@ -55,7 +55,7 @@ jobs:
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 1e510902c56f1ad96f9760ad80004050aa05eeb6
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 8a8ce0cfb1ee8966285a489c8743ceec0a70ddfa
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 0e5fde6ecb2b5390a86994dbf1ef674b4d3b8e72
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -161,46 +161,53 @@ jobs:
             :
           else
               diag_rc=$?
-              if ! python3 - "$work/debug" <<'IOS_DIAG_PY'
+              if ! python3 - "$work/output" "$work/debug" <<'IOS_META_PY'
+          import json
           import pathlib
-          import re
           import sys
           
-          root = pathlib.Path(sys.argv[1])
-          logs = sorted(
-              (p for p in root.rglob('maestro.log') if p.is_file() and not p.is_symlink()),
-              key=lambda p: p.stat().st_mtime_ns,
-          )
-          if not logs or logs[-1].stat().st_size > 16 * 1024 * 1024:
-              print('IOS_MAESTRO_COMMAND_SUMMARY_UNAVAILABLE')
+          allowed_status = {'RUNNING', 'COMPLETED', 'FAILED', 'SKIPPED', 'WARNED', 'PENDING'}
+          allowed_kinds = {
+              'scrollUntilVisible': 'scroll', 'tapOnElement': 'tap',
+              'assertCommand': 'assert', 'assertConditionCommand': 'assert',
+              'hideKeyboardCommand': 'hide_keyboard', 'inputTextCommand': 'input',
+              'eraseTextCommand': 'erase', 'launchAppCommand': 'launch', 'pressKeyCommand': 'press',
+          }
+          paths = [
+              path for arg in sys.argv[1:] for name in ('commands-*.json', 'commands.json')
+              for path in pathlib.Path(arg).rglob(name)
+              if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16 * 1024 * 1024
+          ]
+          if len(paths) != 1:
+              print('IOS_MAESTRO_METADATA_UNAVAILABLE')
+              raise SystemExit(0)
+          rows = json.loads(paths[0].read_text(encoding='utf-8'))
+          if not isinstance(rows, list):
+              print('IOS_MAESTRO_METADATA_UNAVAILABLE')
+              raise SystemExit(0)
+          events = []
+          for row in rows:
+              if not isinstance(row, dict):
+                  continue
+              meta, cmd = row.get('metadata'), row.get('command')
+              if not isinstance(meta, dict) or not isinstance(cmd, dict):
+                  continue
+              status, seq = meta.get('status'), meta.get('sequenceNumber')
+              if not isinstance(status, str) or status not in allowed_status:
+                  continue
+              if type(seq) is not int or not 0 <= seq <= 10000:
+                  continue
+              kind = next((val for key, val in allowed_kinds.items() if cmd.get(key) is not None), 'other')
+              events.append((seq, status, kind))
+          if not events:
+              print('IOS_MAESTRO_METADATA_UNAVAILABLE')
           else:
-              matcher = re.compile(r'MaestroCommandRunner\s+-\s+(.*) (RUNNING|COMPLETED|FAILED|SKIPPED)$')
-              selector = re.compile(r'\bauth-(heading|email|password|submit|activate|forgot|reset|back|verified|language|token|code)\b')
-              started = completed = failed = skipped = 0
-              last_started = last_failed = 'none'
-              for line in logs[-1].read_text(encoding='utf-8', errors='replace').splitlines():
-                  rec = matcher.search(line)
-                  if not rec:
-                      continue
-                  command, status = rec.groups()
-                  key = selector.search(command)
-                  safe_id = key[0] if key else 'unclassified'
-                  if status == 'RUNNING':
-                      started += 1
-                      last_started = safe_id
-                  elif status == 'COMPLETED':
-                      completed += 1
-                  elif status == 'FAILED':
-                      failed += 1
-                      last_failed = safe_id
-                  else:
-                      skipped += 1
-              print('IOS_MAESTRO_COMMAND_SUMMARY', f'started={started}', f'completed={completed}',
-                    f'failed={failed}', f'skipped={skipped}', f'last_started={last_started}',
-                    f'last_failed={last_failed}')
-          IOS_DIAG_PY
+              print('IOS_MAESTRO_METADATA_COUNT', len(events))
+              for seq, status, kind in sorted(events)[-12:]:
+                  print('IOS_MAESTRO_METADATA', seq, status, kind)
+          IOS_META_PY
               then
-                echo IOS_MAESTRO_COMMAND_SUMMARY_UNAVAILABLE
+                echo IOS_MAESTRO_METADATA_UNAVAILABLE
               fi
               exit "$diag_rc"
           fi
