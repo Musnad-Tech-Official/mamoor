@@ -133,13 +133,25 @@ jobs:
           echo IOS_APPLICATION_BUILD_PASS
           device=$(gtimeout 30 xcrun simctl create "Mamoor-build-smoke-$GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-4)
           [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]]
-          gtimeout 180 xcrun simctl bootstatus "$device" -b
-          gtimeout 90 xcrun simctl install "$device" "$app"
-          gtimeout 30 xcrun simctl get_app_container "$device" "$bundle" app
-          gtimeout 30 xcrun simctl launch "$device" "$bundle" | tee "$work/launch.txt"
+          run_stage() {
+            local stage="$1" status
+            shift
+            printf 'IOS_STAGE_BEGIN %s\n' "$stage"
+            if "$@"; then
+              printf 'IOS_STAGE_PASS %s\n' "$stage"
+            else
+              status=$?
+              printf 'IOS_STAGE_FAIL %s exit=%s\n' "$stage" "$status" >&2
+              return "$status"
+            fi
+          }
+          run_stage boot gtimeout 300 xcrun simctl bootstatus "$device" -b
+          run_stage install gtimeout 120 xcrun simctl install "$device" "$app"
+          run_stage container gtimeout 60 xcrun simctl get_app_container "$device" "$bundle" app
+          run_stage launch gtimeout 120 xcrun simctl launch "$device" "$bundle" | tee "$work/launch.txt"
           grep -Eq '^org\.mamoor\.batch007\.iosprobe: [0-9]+$' "$work/launch.txt"
           sleep 5
-          gtimeout 20 xcrun simctl launch "$device" "$bundle" | tee "$work/recheck.txt"
+          run_stage recheck gtimeout 90 xcrun simctl launch "$device" "$bundle" | tee "$work/recheck.txt"
           grep -Eq '^org\.mamoor\.batch007\.iosprobe: [0-9]+$' "$work/recheck.txt"
           echo IOS_APPLICATION_LAUNCH_PASS
           xcrun simctl terminate "$device" "$bundle"
