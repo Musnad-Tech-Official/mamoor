@@ -459,10 +459,31 @@ appId: ${APP_ID}
     direction: DOWN
     timeout: 12000
     visibilityPercentage: 100
-- tapOn:
-    id: auth-email
-- eraseText: 64
+# Android backspaces act before the caret; select all before replacing existing text.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - longPressOn:
+          id: auth-email
+      - tapOn:
+          text: '(?i)^select all$'
+      - eraseText: 1
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: auth-email
+      - eraseText: 64
 - inputText: 'probe@example.test'
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          id: auth-email
+          text: '^probe@example\.test$'
 - scrollUntilVisible:
     element:
       id: auth-password
@@ -501,7 +522,18 @@ appId: ${APP_ID}
 - tapOn:
     id: auth-password
 - inputText: 'ProbePass1234'
-- hideKeyboard
+# The verified iOS retry hit Maestro's documented hideKeyboard failure.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: auth-heading
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - scrollUntilVisible:
     element:
       id: auth-submit
