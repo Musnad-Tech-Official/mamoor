@@ -16,9 +16,13 @@ const identity = createIdentityController({
     const passwordMatches = password === 'ProbePass1234';
     signedIn = emailMatches && passwordMatches;
     // Disposable fixture only: never record the supplied field values.
-    console.info(
-      `MAMOOR_FIXTURE_SIGN_IN email_match=${Number(emailMatches)} password_match=${Number(passwordMatches)}`,
-    );
+    try {
+      console.info(
+        `MAMOOR_FIXTURE_SIGN_IN email_match=${Number(emailMatches)} password_match=${Number(passwordMatches)}`,
+      );
+    } catch {
+      // Observability must never affect synthetic identity behavior.
+    }
     return signedIn ? { kind: 'verified', userId } : { kind: 'signed-out' };
   },
   async restore() {

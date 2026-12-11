@@ -144,7 +144,7 @@ jobs:
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 1e510902c56f1ad96f9760ad80004050aa05eeb6
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 0e5fde6ecb2b5390a86994dbf1ef674b4d3b8e72
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -309,6 +309,39 @@ jobs:
           if ! timeout 10 "$adb" -s "$serial" shell pidof "$bundle"; then launch_diagnostics; exit 1; fi
           if ! timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"; then launch_diagnostics; exit 1; fi
           echo ANDROID_FIXTURE_ADB_LAUNCH_PASS
+          # Verify the cold-launch rendered form without changing the Maestro scenario.
+          ui_ready=0
+          ui_remote=/sdcard/mamoor-auth-ready.xml
+          for attempt in 1 2 3 4; do
+            if timeout 8 "$adb" -s "$serial" shell rm -f "$ui_remote" &&
+              timeout 12 "$adb" -s "$serial" shell uiautomator dump "$ui_remote" >/dev/null 2>&1 &&
+              timeout 8 "$adb" -s "$serial" shell cat "$ui_remote" >"$work/auth-ready.xml" &&
+              python3 - "$work/auth-ready.xml" "$bundle" <<'UI_READY_PY'
+          import sys, xml.etree.ElementTree as ET
+          try:
+              ids = {
+                  x.get('resource-id', '').rsplit('/', 1)[-1]
+                  for x in ET.parse(sys.argv[1]).iter('node')
+                  if x.get('package') == sys.argv[2]
+              }
+          except (ET.ParseError, OSError):
+              raise SystemExit(1)
+          raise SystemExit(0 if {'auth-heading', 'auth-email', 'auth-submit'} <= ids else 1)
+          UI_READY_PY
+            then
+              ui_ready=1
+              break
+            fi
+            if (( attempt < 4 )); then sleep 2; fi
+          done
+          timeout 8 "$adb" -s "$serial" shell rm -f "$ui_remote"
+          rm -f -- "$work/auth-ready.xml"
+          if (( ui_ready != 1 )); then
+            echo ANDROID_INITIAL_FORM_READINESS_FAILED >&2
+            launch_diagnostics
+            exit 1
+          fi
+          echo ANDROID_INITIAL_FORM_READINESS_PASS
           timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
           if timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
             echo ANDROID_MAESTRO_EXIT_OK
@@ -317,7 +350,7 @@ jobs:
             launch_diagnostics
             # Copy only bounded fixed counters from the disposable fixture's JS log.
             timeout 10 "$adb" -s "$serial" logcat -d -t 600 -s ReactNativeJS:I |
-              grep -Eo 'MAMOOR_FIXTURE_TRACE_READY|MAMOOR_FIXTURE_SIGN_IN email_match=[01] password_match=[01]' |
+              grep -Eo 'MAMOOR_FIXTURE_SIGN_IN email_match=[01] password_match=[01]' |
               tail -n 8 || true
             # Retain only synthetic auth resource IDs, bounds and visibility-related attributes.
             if timeout 15 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-auth-diagnostic.xml >/dev/null 2>&1; then

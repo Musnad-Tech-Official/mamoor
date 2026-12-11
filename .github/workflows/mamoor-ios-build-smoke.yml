@@ -55,7 +55,7 @@ jobs:
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 1e510902c56f1ad96f9760ad80004050aa05eeb6
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 0e5fde6ecb2b5390a86994dbf1ef674b4d3b8e72
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -148,7 +148,7 @@ jobs:
             fi
           }
           run_stage boot gtimeout 300 xcrun simctl bootstatus "$device" -b
-          run_stage install gtimeout 120 xcrun simctl install "$device" "$app"
+          run_stage install gtimeout 180 xcrun simctl install "$device" "$app"
           run_stage container gtimeout 60 xcrun simctl get_app_container "$device" "$bundle" app
           run_stage launch gtimeout 120 xcrun simctl launch "$device" "$bundle" | tee "$work/launch.txt"
           grep -Eq '^org\.mamoor\.batch007\.iosprobe: [0-9]+$' "$work/launch.txt"
