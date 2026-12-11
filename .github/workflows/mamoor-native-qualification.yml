@@ -32,6 +32,8 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          bash -n "$0"
+          echo ANDROID_SHELL_PREFLIGHT_PASS
           work="$(mktemp -d "${RUNNER_TEMP}/mamoor-android.XXXXXX")"
           export ANDROID_AVD_HOME="$work/avd"
           export ANDROID_USER_HOME="$work/android-home"
@@ -265,12 +267,12 @@ jobs:
             if timeout 15 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-auth-diagnostic.xml >/dev/null 2>&1; then
               timeout 10 "$adb" -s "$serial" shell cat /sdcard/mamoor-auth-diagnostic.xml >"$work/hierarchy.xml" || true
               python3 - "$work/hierarchy.xml" <<'PY' || true
-              import sys, xml.etree.ElementTree as ET
-              for n in ET.parse(sys.argv[1]).getroot().iter('node'):
-                  rid = n.get('resource-id', '')
-                  if rid.rsplit('/', 1)[-1].startswith('auth-') or n.get('scrollable') == 'true':
-                      print('AUTH_LAYOUT', rid, n.get('bounds'), 'scrollable='+n.get('scrollable', ''), 'enabled='+n.get('enabled', ''))
-              PY
+          import sys, xml.etree.ElementTree as ET
+          for n in ET.parse(sys.argv[1]).getroot().iter('node'):
+              rid = n.get('resource-id', '')
+              if rid.rsplit('/', 1)[-1].startswith('auth-') or n.get('scrollable') == 'true':
+                  print('AUTH_LAYOUT', rid, n.get('bounds'), 'scrollable='+n.get('scrollable', ''), 'enabled='+n.get('enabled', ''))
+          PY
               timeout 10 "$adb" -s "$serial" shell rm -f /sdcard/mamoor-auth-diagnostic.xml || true
             fi
             if [[ -d "$work/debug" ]]; then
