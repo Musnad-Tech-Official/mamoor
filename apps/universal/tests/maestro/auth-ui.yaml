@@ -505,6 +505,19 @@ appId: ${APP_ID}
       platform: Android
     commands:
       - hideKeyboard
+# Observe the masked field before submit; never dump its native value.
+- scrollUntilVisible:
+    element:
+      id: auth-password
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- assertVisible:
+    id: auth-password
+    text: '^[•●∙*]+$'
+- assertNotVisible:
+    id: auth-password
+    text: '^WrongProbePass1234$'
 - scrollUntilVisible:
     element:
       id: auth-submit
@@ -530,6 +543,15 @@ appId: ${APP_ID}
     direction: UP
     timeout: 12000
     visibilityPercentage: 100
+# Observe the same visible field after failure, before focusing or editing it.
+- assertVisible:
+    id: auth-password
+- assertNotVisible:
+    id: auth-password
+    text: '^[•●∙*]+$'
+- assertNotVisible:
+    id: auth-password
+    text: '^WrongProbePass1234$'
 - tapOn:
     id: auth-password
 - inputText: 'ProbePass1234'
