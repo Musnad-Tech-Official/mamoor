@@ -102,7 +102,7 @@ jobs:
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 871c34c7e2feebf01a8abaaeaf87b0444e9a9196
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 1e510902c56f1ad96f9760ad80004050aa05eeb6
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 8a8ce0cfb1ee8966285a489c8743ceec0a70ddfa
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
@@ -261,6 +261,18 @@ jobs:
           else
             status=$?
             launch_diagnostics
+            # Retain only synthetic auth resource IDs, bounds and visibility-related attributes.
+            if timeout 15 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-auth-diagnostic.xml >/dev/null 2>&1; then
+              timeout 10 "$adb" -s "$serial" shell cat /sdcard/mamoor-auth-diagnostic.xml >"$work/hierarchy.xml" || true
+              python3 - "$work/hierarchy.xml" <<'PY' || true
+              import sys, xml.etree.ElementTree as ET
+              for n in ET.parse(sys.argv[1]).getroot().iter('node'):
+                  rid = n.get('resource-id', '')
+                  if rid.rsplit('/', 1)[-1].startswith('auth-') or n.get('scrollable') == 'true':
+                      print('AUTH_LAYOUT', rid, n.get('bounds'), 'scrollable='+n.get('scrollable', ''), 'enabled='+n.get('enabled', ''))
+              PY
+              timeout 10 "$adb" -s "$serial" shell rm -f /sdcard/mamoor-auth-diagnostic.xml || true
+            fi
             if [[ -d "$work/debug" ]]; then
               find "$work/debug" -type f -name "*.log" -exec grep -H -E "Unable to launch app|Exception:|Caused by:|Activity not started|SecurityException" {} + | tail -40 || true
             fi
