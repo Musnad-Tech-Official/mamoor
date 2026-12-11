@@ -26,12 +26,30 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash -n "$0"
-          test "$(uname -m)" = arm64
-          test "$(xcodebuild -version | head -n 1)" = 'Xcode 26.4.1'
-          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 26.4
+          trap 'printf "IOS_PREFLIGHT_FAILED line=%s exit=%s\n" "$LINENO" "$?" >&2' ERR
+          arch=$(uname -m)
+          printf 'Architecture: %s\n' "$arch"
+          test "$arch" = arm64
+          xcode=$(xcodebuild -version)
+          printf '%s\n' "$xcode"
+          test "${xcode%%$'\n'*}" = 'Xcode 26.4.1'
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          printf 'Simulator SDK: %s\n' "$sdk"
+          test "$sdk" = 26.4
+          if ! command -v gtimeout >/dev/null; then
+            echo IOS_COREUTILS_INSTALL_REQUIRED
+            command -v brew
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install coreutils
+            export PATH="$(brew --prefix coreutils)/bin:$PATH"
+          fi
           command -v gtimeout
+          gtimeout --version
           command -v pod
           pod --version
+          command -v python3
+          python3 --version
+          echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
+          trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
