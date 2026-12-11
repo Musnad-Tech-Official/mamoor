@@ -186,6 +186,20 @@ jobs:
           test -s "$apk"
           sha256sum "$apk"
           echo ANDROID_FIXTURE_BUILD_PASS
+          # Diagnose whether the marker is present in the release bundle without exposing bundle bytes.
+          if ! python3 - "$apk" <<'FIXTURE_BUNDLE_PY'
+          from zipfile import ZipFile
+          import sys
+          with ZipFile(sys.argv[1]) as apk:
+              asset = apk.getinfo('assets/index.android.bundle')
+              if not 0 < asset.file_size <= 64 * 1024 * 1024:
+                  raise SystemExit(1)
+              found = b'MAMOOR_FIXTURE_SIGN_IN' in apk.read(asset)
+          print('ANDROID_FIXTURE_SIGN_IN_MARKER_PRESENT' if found else 'ANDROID_FIXTURE_SIGN_IN_MARKER_NOT_FOUND')
+          FIXTURE_BUNDLE_PY
+          then
+            echo ANDROID_FIXTURE_SIGN_IN_MARKER_UNAVAILABLE
+          fi
           curl --fail --silent --show-error --location --max-time 180 --output "$work/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/maestro.zip
           curl --fail --silent --show-error --location --max-time 30 --output "$work/checksums.txt" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/checksums_sha256.txt
           expected=3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b
@@ -349,9 +363,14 @@ jobs:
             status=$?
             launch_diagnostics
             # Copy only bounded fixed counters from the disposable fixture's JS log.
-            timeout 10 "$adb" -s "$serial" logcat -d -t 600 -s ReactNativeJS:I |
+            # Read the finite main ring buffer; last-N raw messages can omit earlier JS markers.
+            if markers=$(timeout 12 "$adb" -s "$serial" logcat -b main -d -v raw -s ReactNativeJS:V |
               grep -Eo 'MAMOOR_FIXTURE_SIGN_IN email_match=[01] password_match=[01]' |
-              tail -n 8 || true
+              tail -n 8); then
+              printf '%s\n' "$markers"
+            else
+              echo ANDROID_FIXTURE_SIGN_IN_LOG_UNAVAILABLE
+            fi
             # Retain only synthetic auth resource IDs, bounds and visibility-related attributes.
             if timeout 15 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-auth-diagnostic.xml >/dev/null 2>&1; then
               timeout 10 "$adb" -s "$serial" shell cat /sdcard/mamoor-auth-diagnostic.xml >"$work/hierarchy.xml" || true
