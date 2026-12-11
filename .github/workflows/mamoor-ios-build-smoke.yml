@@ -103,11 +103,11 @@ jobs:
           export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
-          curl -fsSL --max-time 180 -o "$work/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/maestro.zip
-          printf '%s  %s\n' 3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b "$work/maestro.zip" | shasum -a 256 -c -
+          curl -fsSL --max-time 180 -o "$work/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.7.0/maestro.zip
+          printf '%s  %s\n' a4ccab6b604617e7aef6db4f885666056eabe5cfa32befaa3bc994041b8fcbb5 "$work/maestro.zip" | shasum -a 256 -c -
           unzip -q "$work/maestro.zip" -d "$work"
           maestro="$work/maestro/bin/maestro"
-          test "$("$maestro" --version)" = 2.6.1
+          test "$("$maestro" --version)" = 2.7.0
           echo IOS_MAESTRO_PIN_VERIFIED
           python3 - "$bundle" <<'PY'
           import json,sys
