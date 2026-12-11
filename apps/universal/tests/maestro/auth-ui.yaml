@@ -416,7 +416,23 @@ appId: ${APP_ID}
 - tapOn:
     id: auth-email
 - inputText: 'probe@example.test'
-- hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - scrollUntilVisible:
+          element:
+            id: auth-heading
+          direction: UP
+          timeout: 12000
+          visibilityPercentage: 100
+      - tapOn:
+          id: auth-heading
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - scrollUntilVisible:
     element:
       id: auth-submit
@@ -472,7 +488,23 @@ appId: ${APP_ID}
 - tapOn:
     id: auth-password
 - inputText: 'WrongProbePass1234'
-- hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - scrollUntilVisible:
+          element:
+            id: auth-heading
+          direction: UP
+          timeout: 12000
+          visibilityPercentage: 100
+      - tapOn:
+          id: auth-heading
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - scrollUntilVisible:
     element:
       id: auth-submit
@@ -609,7 +641,23 @@ appId: ${APP_ID}
 - tapOn:
     id: auth-code
 - inputText: '000000'
-- hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - scrollUntilVisible:
+          element:
+            id: auth-heading
+          direction: UP
+          timeout: 12000
+          visibilityPercentage: 100
+      - tapOn:
+          id: auth-heading
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - scrollUntilVisible:
     element:
       id: auth-submit
@@ -644,7 +692,23 @@ appId: ${APP_ID}
 - tapOn:
     id: auth-code
 - inputText: '123456'
-- hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - scrollUntilVisible:
+          element:
+            id: auth-heading
+          direction: UP
+          timeout: 12000
+          visibilityPercentage: 100
+      - tapOn:
+          id: auth-heading
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - scrollUntilVisible:
     element:
       id: auth-submit
