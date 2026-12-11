@@ -1,0 +1,109 @@
+name: Mamoor iOS application build smoke
+on:
+  push:
+    branches: [qualification/mamoor-native-v1]
+    paths: [.github/workflows/mamoor-ios-build-smoke.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CI: 'true'
+      EXPO_NO_DOTENV: '1'
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Build and launch existing application on disposable simulator
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash -n "$0"
+          test "$(uname -m)" = arm64
+          test "$(xcodebuild -version | head -n 1)" = 'Xcode 26.4.1'
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 26.4
+          command -v gtimeout
+          command -v pod
+          pod --version
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test ! -e apps/universal/ios
+          test ! -e apps/universal/.env.local
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          work=$(mktemp -d "$RUNNER_TEMP/mamoor-ios-smoke.XXXXXX")
+          repo="$GITHUB_WORKSPACE"
+          device=''
+          bundle=org.mamoor.qualification.buildsmoke
+          prepared=0
+          cleanup() {
+            local prior=$? clean=0
+            trap - EXIT
+            set +e
+            if [[ -n "$device" ]]; then
+              gtimeout 20 xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
+              gtimeout 60 xcrun simctl delete "$device" || clean=1
+              xcrun simctl list -j devices | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; assert not any(x.get("udid")==sys.argv[1] for rows in d.values() for x in rows)' "$device" || clean=1
+            fi
+            if (( prepared == 1 )); then
+              cd "$repo" || clean=1
+              cp "$work/app.json" apps/universal/app.json || clean=1
+              cp "$work/package.json" apps/universal/package.json || clean=1
+              rm -rf -- apps/universal/ios || clean=1
+              test ! -e apps/universal/ios || clean=1
+              git diff --exit-code || clean=1
+            fi
+            rm -rf -- "$work" || clean=1
+            test ! -e "$work" || clean=1
+            if (( clean != 0 )); then echo IOS_BUILD_SMOKE_CLEANUP_FAIL; exit 1; fi
+            echo IOS_BUILD_SMOKE_CLEANUP_PASS
+            exit "$prior"
+          }
+          trap cleanup EXIT
+          npm install --prefix "$work/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$work/tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+          pnpm run typecheck
+          cp apps/universal/app.json "$work/app.json"
+          cp apps/universal/package.json "$work/package.json"
+          prepared=1
+          python3 - "$bundle" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path('apps/universal/app.json')
+          d=json.loads(p.read_text())
+          d['expo']['ios']={**d['expo'].get('ios',{}),'bundleIdentifier':sys.argv[1]}
+          p.write_text(json.dumps(d))
+          PY
+          pnpm --filter @mamoor/universal exec expo prebuild --platform ios --no-install
+          (cd apps/universal/ios && gtimeout 600 pod install)
+          workspace=apps/universal/ios/Mamoor.xcworkspace
+          test -d "$workspace"
+          xcodebuild -list -json -workspace "$workspace" > "$work/schemes.json"
+          python3 -c 'import json,sys; assert "Mamoor" in json.load(open(sys.argv[1]))["workspace"]["schemes"]' "$work/schemes.json"
+          echo IOS_BUILD_CONFIGURATION_PASS
+          gtimeout 1500 xcodebuild -workspace "$workspace" -scheme Mamoor -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/derived" CODE_SIGNING_ALLOWED=NO build > "$work/build.log" 2>&1 || { tail -100 "$work/build.log"; exit 1; }
+          tail -20 "$work/build.log"
+          app="$work/derived/Build/Products/Release-iphonesimulator/Mamoor.app"
+          test -d "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = "$bundle"
+          test -s "$app/main.jsbundle"
+          echo IOS_APPLICATION_BUILD_PASS
+          device=$(gtimeout 30 xcrun simctl create "Mamoor-build-smoke-$GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-4)
+          [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]]
+          gtimeout 180 xcrun simctl bootstatus "$device" -b
+          gtimeout 90 xcrun simctl install "$device" "$app"
+          gtimeout 30 xcrun simctl get_app_container "$device" "$bundle" app
+          gtimeout 30 xcrun simctl launch "$device" "$bundle" | tee "$work/launch.txt"
+          grep -Eq '^org\.mamoor\.qualification\.buildsmoke: [0-9]+$' "$work/launch.txt"
+          sleep 5
+          gtimeout 20 xcrun simctl launch "$device" "$bundle" | tee "$work/recheck.txt"
+          grep -Eq '^org\.mamoor\.qualification\.buildsmoke: [0-9]+$' "$work/recheck.txt"
+          echo IOS_APPLICATION_LAUNCH_PASS
