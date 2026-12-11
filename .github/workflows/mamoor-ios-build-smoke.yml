@@ -157,7 +157,7 @@ jobs:
           grep -Eq '^org\.mamoor\.batch007\.iosprobe: [0-9]+$' "$work/recheck.txt"
           echo IOS_APPLICATION_LAUNCH_PASS
           xcrun simctl terminate "$device" "$bundle"
-          if gtimeout 600 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
+          if MAESTRO_DRIVER_STARTUP_TIMEOUT=180000 gtimeout 600 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
             :
           else
               diag_rc=$?
