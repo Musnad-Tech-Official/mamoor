@@ -327,8 +327,48 @@ jobs:
           PY
               timeout 10 "$adb" -s "$serial" shell rm -f /sdcard/mamoor-auth-diagnostic.xml || true
             fi
-            if [[ -d "$work/debug" ]]; then
-              find "$work/debug" -type f -name "*.log" -exec grep -H -E "Unable to launch app|Exception:|Caused by:|Activity not started|SecurityException" {} + | tail -40 || true
+            if ! python3 - "$work/debug" <<'ANDROID_TRACE_PY'
+          import pathlib
+          import re
+          import sys
+          from collections import deque
+          
+          root = pathlib.Path(sys.argv[1])
+          logs = sorted(
+              (x for x in root.rglob('maestro.log') if x.is_file() and not x.is_symlink()),
+              key=lambda x: x.stat().st_mtime_ns,
+          )
+          if not logs or logs[-1].stat().st_size > 16 * 1024 * 1024:
+              print('ANDROID_MAESTRO_TRACE_UNAVAILABLE')
+          else:
+              record = re.compile(r'MaestroCommandRunner\s+-\s+(.*) (RUNNING|COMPLETED|FAILED|SKIPPED)$')
+              known_id = re.compile(r'\bauth-(?:heading|email|password|submit|activate|forgot|reset|back|verified|language|token|code|message|no-access|mfa|logout|setup-key)\b')
+              kinds = (
+                  ('scroll', 'scroll'), ('tap', 'tap'), ('assert', 'assert'),
+                  ('hide keyboard', 'hide_keyboard'), ('input', 'input'),
+                  ('erase', 'erase'), ('launch', 'launch'), ('press', 'press'),
+              )
+              visible = deque(maxlen=12)
+              started = completed = failed = skipped = 0
+              for line in logs[-1].read_text(encoding='utf-8', errors='replace').splitlines():
+                  match = record.search(line)
+                  if not match:
+                      continue
+                  command, status = match.groups()
+                  kind = next((val for prefix, val in kinds if command.lower().startswith(prefix)), 'other')
+                  ident = known_id.search(command) if kind in ('scroll', 'tap', 'assert') else None
+                  started += status == 'RUNNING'
+                  completed += status == 'COMPLETED'
+                  failed += status == 'FAILED'
+                  skipped += status == 'SKIPPED'
+                  visible.append((started, status, kind, ident.group(0) if ident else 'none'))
+              print('ANDROID_MAESTRO_TRACE_COUNTS', f'started={started}', f'completed={completed}',
+                    f'failed={failed}', f'skipped={skipped}')
+              for ordinal, status, kind, ident in visible:
+                  print('ANDROID_MAESTRO_TRACE', ordinal, status, kind, ident)
+          ANDROID_TRACE_PY
+            then
+              echo ANDROID_MAESTRO_TRACE_UNAVAILABLE
             fi
             exit "$status"
           fi
