@@ -1,0 +1,29 @@
+name: Mamoor iOS toolchain inventory
+on:
+  push:
+    branches: [qualification/mamoor-native-v1]
+    paths: [.github/workflows/mamoor-ios-toolchain-inventory.yml]
+permissions: {}
+jobs:
+  inventory:
+    runs-on: macos-26
+    timeout-minutes: 5
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps:
+      - name: Inspect installed compiler and simulator SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 26.4.1"
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          printf 'Simulator SDK: %s\n' "$sdk"
+          test "$sdk" = 26.4
+          xcrun simctl list runtimes available
+          xcrun simctl list devicetypes
+          xcrun simctl list -j runtimes | python3 -c 'import json,sys; r=json.load(sys.stdin)["runtimes"]; assert any(x.get("identifier")=="com.apple.CoreSimulator.SimRuntime.iOS-26-4" and x.get("isAvailable") for x in r), "iOS 26.4 runtime unavailable"'
+          xcrun simctl list -j devicetypes | python3 -c 'import json,sys; r=json.load(sys.stdin)["devicetypes"]; assert any(x.get("identifier")=="com.apple.CoreSimulator.SimDeviceType.iPhone-17" for x in r), "iPhone 17 unavailable"'
+          echo IOS_TOOLCHAIN_INVENTORY_PASS
