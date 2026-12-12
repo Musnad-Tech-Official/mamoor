@@ -162,7 +162,7 @@ jobs:
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = c4d98e720f703b46bef050741148b71c700835aa
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 0d48be14580ae1d6d2cbc540adf266a8a66c4377
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 15c65a6c8dda0be485f214b48aba0be2f70ede35
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
@@ -541,7 +541,7 @@ jobs:
           echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = c4d98e720f703b46bef050741148b71c700835aa
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 0d48be14580ae1d6d2cbc540adf266a8a66c4377
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 15c65a6c8dda0be485f214b48aba0be2f70ede35
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local

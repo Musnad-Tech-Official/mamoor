@@ -8,6 +8,15 @@ appId: ${APP_ID}
     clearState: true
 
 # Arabic default and bilingual navigation
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: auth-heading
+            text: '^تسجيل الدخول$'
+          timeout: 60000
 - scrollUntilVisible:
     element:
       id: auth-heading
@@ -755,8 +764,11 @@ appId: ${APP_ID}
 
 # Resume without restarting the app
 - pressKey: Home
-- launchApp:
-    stopApp: false
+- retry:
+    maxRetries: 1
+    commands:
+      - launchApp:
+          stopApp: false
 - scrollUntilVisible:
     element:
       id: auth-verified
@@ -865,8 +877,11 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: auth-verified
 - pressKey: Home
-- launchApp:
-    stopApp: false
+- retry:
+    maxRetries: 1
+    commands:
+      - launchApp:
+          stopApp: false
 - scrollUntilVisible:
     element:
       id: auth-heading
