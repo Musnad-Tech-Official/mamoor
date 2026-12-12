@@ -1,5 +1,6 @@
 /* global URL:readonly, Response:readonly, TextDecoder:readonly, crypto:readonly, setTimeout:readonly, clearTimeout:readonly */
 // Server-only HTTP boundary. No hosting, provider, or storage implementation.
+import { parseAdminRequest } from './admin/contracts.mjs';
 const COOKIE = '__Host-mamoor-session';
 const SID = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -112,26 +113,44 @@ async function readBoundedJson(request) {
   }
 }
 
+function checkedCookiePost(request, origin) {
+  const url = new URL(request.url);
+  if (
+    url.origin !== origin ||
+    url.search ||
+    url.hash ||
+    request.method !== 'POST' ||
+    request.headers.get('origin') !== origin ||
+    request.headers.get('x-mamoor-auth') !== '1' ||
+    !/^application\/json(?:;\s*charset=utf-8)?$/i.test(
+      request.headers.get('content-type') || '',
+    ) ||
+    (request.headers.has('sec-fetch-site') &&
+      request.headers.get('sec-fetch-site') !== 'same-origin') ||
+    request.headers.has('authorization') ||
+    request.headers.has('content-encoding')
+  )
+    throw new Error('Request rejected');
+  return url.pathname;
+}
+
+export function createAdminHttpBoundary(expectedOrigin) {
+  const origin = checkedOrigin(expectedOrigin);
+  return async (request) => {
+    if (checkedCookiePost(request, origin) !== '/admin/v1/operation')
+      throw new Error('Route rejected');
+    const id = readSessionCookie(request.headers.get('cookie'));
+    if (id === null) return null;
+    const input = parseAdminRequest(await readBoundedJson(request));
+    if (!input) throw new Error('Invalid administration request');
+    return { id, input };
+  };
+}
+
 export function createHttpBoundary(expectedOrigin) {
   const origin = checkedOrigin(expectedOrigin);
   return async function parse(request) {
-    const url = new URL(request.url);
-    if (
-      url.origin !== origin ||
-      url.search ||
-      url.hash ||
-      request.method !== 'POST' ||
-      request.headers.get('origin') !== origin ||
-      request.headers.get('x-mamoor-auth') !== '1' ||
-      !/^application\/json(?:;\s*charset=utf-8)?$/i.test(
-        request.headers.get('content-type') || '',
-      ) ||
-      (request.headers.has('sec-fetch-site') &&
-        request.headers.get('sec-fetch-site') !== 'same-origin') ||
-      request.headers.has('authorization') ||
-      request.headers.has('content-encoding')
-    )
-      throw new Error('Request rejected');
+    const pathname = checkedCookiePost(request, origin);
     const action = {
       '/auth/sign-in': 'sign-in',
       '/auth/restore': 'restore',
@@ -144,7 +163,7 @@ export function createHttpBoundary(expectedOrigin) {
       '/auth/mfa/verify': 'mfa-verify',
       '/auth/contexts': 'contexts',
       '/auth/context/validate': 'validate-context',
-    }[url.pathname];
+    }[pathname];
     if (!action) throw new Error('Route rejected');
     const id = readSessionCookie(request.headers.get('cookie'));
     const body = await readBoundedJson(request);
