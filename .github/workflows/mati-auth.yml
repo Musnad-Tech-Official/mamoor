@@ -7,11 +7,14 @@ on:
     paths:
       - '.github/workflows/mati-auth.yml'
       - 'apps/universal/src/lib/auth/**'
+      - 'apps/universal/src/components/auth/**'
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
       - 'supabase/migrations/**'
       - 'supabase/tests/**'
+      - 'packages/auth-bff/**'
+      - 'tools/mati/local-mail-template.py'
       - 'package.json'
       - 'pnpm-lock.yaml'
   pull_request:
@@ -19,11 +22,14 @@ on:
     paths:
       - '.github/workflows/mati-auth.yml'
       - 'apps/universal/src/lib/auth/**'
+      - 'apps/universal/src/components/auth/**'
       - 'apps/universal/tests/**'
       - 'apps/universal/package.json'
       - 'packages/config/**'
       - 'supabase/migrations/**'
       - 'supabase/tests/**'
+      - 'packages/auth-bff/**'
+      - 'tools/mati/local-mail-template.py'
       - 'package.json'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
@@ -59,6 +65,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/mati-cli.tar.gz" -C "$RUNNER_TEMP/mati-bin"
           test -x "$RUNNER_TEMP/mati-bin/supabase"
           echo "$RUNNER_TEMP/mati-bin" >> "$GITHUB_PATH"
+          npm ci --prefix "$GITHUB_WORKSPACE/tools/mati/driver" --ignore-scripts
+          git diff --exit-code -- tools/mati/driver/package-lock.json
           docker info >/dev/null
           command -v psql >/dev/null
           echo MATI_TOOLCHAIN_PASS
@@ -77,12 +85,27 @@ jobs:
             result=$?
             trap - EXIT
             cd "$dir"
+            if docker ps -a --format '{{.Names}}' | grep -Fxq mati_template_server_mati; then
+              template_owner="$(docker inspect --format '{{ index .Config.Labels "org.mamoor.mati.run" }}' mati_template_server_mati)"
+              if test "$template_owner" = "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" && docker rm -f mati_template_server_mati >/dev/null && ! docker ps -a --format '{{.Names}}' | grep -Fxq mati_template_server_mati; then
+                echo MATI_TEMPLATE_SERVER_CLEANUP_PASS
+              else
+                echo MATI_TEMPLATE_SERVER_CLEANUP_FAILED
+                result=1
+              fi
+            fi
             if supabase stop --no-backup >"$RUNNER_TEMP/mati-stop.log" 2>&1; then
               echo MATI_STACK_STOP_PASS
             else
               echo MATI_STACK_STOP_FAILED
               result=1
             fi
+            if test -f "$RUNNER_TEMP/mati-original-entry.tsx"; then
+              cp "$RUNNER_TEMP/mati-original-entry.tsx" "$repo/apps/universal/src/app/index.tsx"
+              rm -f "$RUNNER_TEMP/mati-original-entry.tsx"
+            fi
+            rm -rf "$RUNNER_TEMP/mati-ui-export" "$RUNNER_TEMP/mati-browser-tool"
+            rm -f "$RUNNER_TEMP/mati-ui-export.log"
             rm -f "$repo/apps/universal/tests/.mati-auth-probe.mjs" "$RUNNER_TEMP/mati-status.json" "$RUNNER_TEMP/mati-start.log" "$RUNNER_TEMP/mati-stop.log" "$RUNNER_TEMP/mati-intentional-failure.log"
             if docker ps -a --format '{{.Names}}' | grep -E '^supabase_.*_mati$'; then
               echo MATI_STACK_CONTAINERS_REMAIN
@@ -99,13 +122,77 @@ jobs:
           supabase start --help >/dev/null
           supabase stop --help >/dev/null
           supabase init >"$RUNNER_TEMP/mati-start.log" 2>&1
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import tomllib
+          path = pathlib.Path("supabase/config.toml")
+          text = path.read_text()
+          before = tomllib.loads(text)
+          start = re.search(r"(?m)^\[auth\]\s*$", text)
+          assert start
+          following = re.search(r"(?m)^\[", text[start.end():])
+          end = start.end() + following.start() if following else len(text)
+          block = text[start.end():end]
+          changes = {
+              "site_url": '"https://mamoor.test"',
+              "additional_redirect_urls": '["https://mamoor.test/auth/activate", "https://mamoor.test/auth/recovery"]',
+              "enable_signup": "false",
+          }
+          for key, value in changes.items():
+              block, count = re.subn(r"(?m)^" + key + r"\s*=.*$", key + " = " + value, block)
+              assert count == 1
+          updated = text[:start.end()] + block + text[end:]
+          after = tomllib.loads(updated)
+          before["auth"].update({
+              "site_url": "https://mamoor.test",
+              "additional_redirect_urls": ["https://mamoor.test/auth/activate", "https://mamoor.test/auth/recovery"],
+              "enable_signup": False,
+          })
+          assert after == before
+          start = re.search(r"(?m)^\[auth\.mfa\.totp\]\s*$", updated)
+          assert start
+          following = re.search(r"(?m)^\[", updated[start.end():])
+          end = start.end() + following.start() if following else len(updated)
+          block = updated[start.end():end]
+          for key in ("enroll_enabled", "verify_enabled"):
+              block, count = re.subn(r"(?m)^" + key + r"\s*=.*$", key + " = true", block)
+              assert count == 1
+          updated = updated[:start.end()] + block + updated[end:]
+          before["auth"]["mfa"]["totp"].update({"enroll_enabled": True, "verify_enabled": True})
+          assert tomllib.loads(updated) == before
+          start = re.search(r"(?m)^\[auth\.email\]\s*$", updated)
+          assert start
+          following = re.search(r"(?m)^\[", updated[start.end():])
+          end = start.end() + following.start() if following else len(updated)
+          block = updated[start.end():end]
+          block, count = re.subn(r"(?m)^otp_expiry\s*=.*$", "otp_expiry = 60", block)
+          assert count == 1
+          updated = updated[:start.end()] + block + updated[end:]
+          before["auth"]["email"]["otp_expiry"] = 60
+          assert tomllib.loads(updated) == before
+          assert "template" not in before["auth"]["email"] or not any(
+              name in before["auth"]["email"]["template"] for name in ("invite", "recovery")
+          )
+          updated += '\n[auth.email.template.invite]\nsubject = "Mamoor test invitation"\ncontent_path = "./supabase/templates/invite.html"\n'
+          updated += '\n[auth.email.template.recovery]\nsubject = "Mamoor test recovery"\ncontent_path = "./supabase/templates/recovery.html"\n'
+          before["auth"]["email"].setdefault("template", {}).update({
+              "invite": {"subject": "Mamoor test invitation", "content_path": "./supabase/templates/invite.html"},
+              "recovery": {"subject": "Mamoor test recovery", "content_path": "./supabase/templates/recovery.html"},
+          })
+          assert tomllib.loads(updated) == before
+          path.write_text(updated)
+          PY
+          mkdir -p supabase/templates
+          cp "$repo/packages/auth-bff/email/invite.html" supabase/templates/invite.html
+          cp "$repo/packages/auth-bff/email/recovery.html" supabase/templates/recovery.html
+          echo MATI_LOCAL_AUTH_CONFIG_PASS
           if ! supabase start >>"$RUNNER_TEMP/mati-start.log" 2>&1; then
             echo MATI_STACK_START_FAILED
             exit 1
           fi
           supabase status -o json >"$RUNNER_TEMP/mati-status.json" 2>>"$RUNNER_TEMP/mati-start.log"
           echo MATI_STACK_STARTED
-          cd "$repo"
           # Exercise the approved foundation migration and test only on this fresh local stack.
           node --input-type=module - "$RUNNER_TEMP/mati-status.json" "$repo" <<'MATI_DB'
           import { readFileSync } from 'node:fs';
@@ -130,6 +217,16 @@ jobs:
             process.exitCode = 1;
           }
           MATI_DB
+          python3 "$repo/tools/mati/local-mail-template.py" prepare "$repo/packages/auth-bff/email" "$RUNNER_TEMP"
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:54321/auth/v1/health >/dev/null 2>&1; then
+              echo MATI_LOCAL_AUTH_HEALTH_PASS
+              break
+            fi
+            test "$attempt" != 30
+            sleep 1
+          done
+          cd "$repo"
           cat > apps/universal/tests/.mati-auth-probe.mjs <<'MATI_JS'
           import { randomBytes, randomUUID } from 'node:crypto';
           import { readFileSync } from 'node:fs';
@@ -284,3 +381,49 @@ jobs:
           echo MATI_EXPECTED_FAILURE_CLEANUP_VERIFIED
           timeout 150 node --experimental-strip-types apps/universal/tests/.mati-auth-probe.mjs "$RUNNER_TEMP/mati-status.json"
           echo MATI_REPEAT_AFTER_FAILURE_PASS
+          timeout 150 node apps/universal/tests/mati-bff.integration.mjs "$RUNNER_TEMP/mati-status.json"
+          extra_result=0
+          timeout 150 node apps/universal/tests/mati-durable.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node --experimental-strip-types apps/universal/tests/mati-account.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node --experimental-strip-types apps/universal/tests/mati-web-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node --experimental-strip-types apps/universal/tests/mati-native-actions.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node apps/universal/tests/mati-mfa-replay.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          timeout 150 node --experimental-strip-types apps/universal/tests/mati-expiry.integration.mjs "$RUNNER_TEMP/mati-status.json" || extra_result=1
+          if test -s "$RUNNER_TEMP/mati-status.json"; then
+            browser=""
+            for candidate in "${CHROME_BIN:-}" "$(command -v google-chrome || true)" "$(command -v chromium || true)" "$(command -v chromium-browser || true)" /opt/google/chrome/chrome /usr/local/share/chromium/chrome; do
+              if test -n "$candidate" && test -x "$candidate" && "$candidate" --version >/dev/null 2>&1; then
+                browser="$candidate"
+                break
+              fi
+            done
+            if test -z "$browser"; then
+              echo MATI_BROWSER_RUNNER_BINARY_MISSING
+              exit 1
+            fi
+            export MATI_BROWSER_BIN="$browser"
+            "$browser" --version
+            echo MATI_BROWSER_BINARY_PASS
+            git diff --exit-code -- apps/universal/src/app/index.tsx
+            cp apps/universal/src/app/index.tsx "$RUNNER_TEMP/mati-original-entry.tsx"
+            cp apps/universal/tests/auth-ui-probe.tsx.txt apps/universal/src/app/index.tsx
+            unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+            export PATH="$RUNNER_TEMP/mamoor-tools/node_modules/.bin:$PATH"
+            test "$(pnpm --version)" = 11.29.0
+            echo MATI_BROWSER_PNPM_PASS
+            test -x apps/universal/node_modules/.bin/expo
+            echo MATI_BROWSER_EXPO_BINARY_PASS
+            if ! EXPO_NO_DOTENV=1 pnpm --filter @mamoor/universal exec expo export --platform web --output-dir "$RUNNER_TEMP/mati-ui-export" >"$RUNNER_TEMP/mati-ui-export.log" 2>&1; then
+              echo MATI_BROWSER_EXPORT_FAILED
+              if grep -Eqi 'command not found|not found: expo|ENOENT' "$RUNNER_TEMP/mati-ui-export.log"; then echo MATI_BROWSER_EXPORT_COMMAND_MISSING; fi
+              if grep -Eqi 'Unable to resolve|Cannot find module' "$RUNNER_TEMP/mati-ui-export.log"; then echo MATI_BROWSER_EXPORT_MODULE_MISSING; fi
+              if grep -Eqi 'SyntaxError|TransformError' "$RUNNER_TEMP/mati-ui-export.log"; then echo MATI_BROWSER_EXPORT_TRANSFORM_ERROR; fi
+              exit 1
+            fi
+            cp "$RUNNER_TEMP/mati-original-entry.tsx" apps/universal/src/app/index.tsx
+            rm "$RUNNER_TEMP/mati-original-entry.tsx"
+            git diff --exit-code -- apps/universal/src/app/index.tsx pnpm-lock.yaml
+            echo MATI_BROWSER_EXPORT_PASS
+            timeout 240 node apps/universal/tests/mati-browser.integration.mjs "$RUNNER_TEMP/mati-status.json" "$RUNNER_TEMP/mati-ui-export" || extra_result=1
+          fi
+          test "$extra_result" = 0

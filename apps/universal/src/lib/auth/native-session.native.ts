@@ -4,12 +4,18 @@ import { parseSupabaseEnv } from '@mamoor/config';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { createIdentityController } from './controller';
+import { createNativeAuthActions } from './native-actions';
 import {
   createSecureSessionStorage,
   NATIVE_SESSION_KEY,
   NATIVE_STORAGE_KEYS,
 } from './secure-storage';
 import { createSdkTransport } from './sdk-transport';
+
+let makeActions:
+  ((origin: string) => ReturnType<typeof createNativeAuthActions>) | undefined;
+let actionPort: ReturnType<typeof createNativeAuthActions> | undefined;
+let actionOrigin: string | undefined;
 
 let controller: ReturnType<typeof createIdentityController> | null | undefined;
 
@@ -47,21 +53,57 @@ export function getNativeIdentityController() {
         flowType: 'pkce',
       },
     });
-    controller = createIdentityController(
-      createSdkTransport(client.auth, async () => {
-        let failed = false;
-        for (const key of NATIVE_STORAGE_KEYS) {
-          try {
-            await storage.removeItem(key);
-          } catch {
-            failed = true;
-          }
+    const transport = createSdkTransport(client.auth, async () => {
+      let failed = false;
+      for (const key of NATIVE_STORAGE_KEYS) {
+        try {
+          await storage.removeItem(key);
+        } catch {
+          failed = true;
         }
-        if (failed) throw new Error('Secure storage cleanup unconfirmed');
-      }),
-    );
+      }
+      if (failed) throw new Error('Secure storage cleanup unconfirmed');
+    });
+    controller = createIdentityController({
+      ...transport,
+      signIn: (email, password) => {
+        actionPort?.clearPending();
+        return transport.signIn(email, password);
+      },
+      signOut: () => {
+        actionPort?.clearPending();
+        return transport.signOut();
+      },
+    });
+    makeActions = (origin) =>
+      createNativeAuthActions({
+        auth: client.auth,
+        freshAuth: () =>
+          createClient(config.url, config.publishableKey, {
+            auth: {
+              persistSession: false,
+              autoRefreshToken: false,
+              detectSessionInUrl: false,
+            },
+          }).auth,
+        origin,
+        state: () => controller?.state() ?? { kind: 'blocked' },
+      });
   } catch {
     controller = null;
   }
   return controller;
+}
+
+/** Only compose with the reviewed HTTPS callback origin; no default or route activation. */
+export function getNativeAuthActions(origin: string) {
+  if (!getNativeIdentityController() || !makeActions) return null;
+  if (actionPort) return origin === actionOrigin ? actionPort.actions : null;
+  try {
+    actionPort = makeActions(origin);
+    actionOrigin = origin;
+    return actionPort.actions;
+  } catch {
+    return null;
+  }
 }

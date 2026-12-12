@@ -1,0 +1,15 @@
+// Runner-only fixture, copied to the app entry during a disposable web export.
+import { AuthScreen } from '../components/auth/AuthScreen';
+import { createIdentityController } from '../lib/auth/controller';
+import {
+  createWebAuthActions,
+  createWebIdentityTransport,
+} from '../lib/auth/web-transport';
+
+const origin = 'https://127.0.0.1:44443';
+const identity = createIdentityController(createWebIdentityTransport(origin, fetch));
+const actions = createWebAuthActions(origin, fetch);
+
+export default function AuthUiProbe() {
+  return <AuthScreen identity={identity} actions={actions} />;
+}

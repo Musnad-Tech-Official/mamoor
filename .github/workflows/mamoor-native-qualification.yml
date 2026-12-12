@@ -1,0 +1,749 @@
+name: Mamoor native UI qualification
+
+on:
+  push:
+    branches: [main, qualification/mamoor-native-v1]
+    paths:
+      - .github/workflows/mamoor-native-qualification.yml
+      - apps/universal/src/lib/auth/**
+      - apps/universal/src/components/auth/**
+      - apps/universal/tests/maestro/**
+      - apps/universal/tests/native-ui-probe.tsx.txt
+      - apps/universal/package.json
+      - packages/config/**
+      - package.json
+      - pnpm-lock.yaml
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/mamoor-native-qualification.yml
+      - apps/universal/src/lib/auth/**
+      - apps/universal/src/components/auth/**
+      - apps/universal/tests/maestro/**
+      - apps/universal/tests/native-ui-probe.tsx.txt
+      - apps/universal/package.json
+      - packages/config/**
+      - package.json
+      - pnpm-lock.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mamoor-native-runner-qualification
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CI: 'true'
+      EXPO_NO_DOTENV: '1'
+      MAESTRO_CLI_NO_ANALYTICS: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Build, run and remove disposable Android UI fixture
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash -n "$0"
+          echo ANDROID_SHELL_PREFLIGHT_PASS
+          work="$(mktemp -d "${RUNNER_TEMP}/mamoor-android.XXXXXX")"
+          export ANDROID_AVD_HOME="$work/avd"
+          export ANDROID_USER_HOME="$work/android-home"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          sdk="${ANDROID_HOME:?Android SDK not available}"
+          avdmanager="$sdk/cmdline-tools/latest/bin/avdmanager"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          adb="$sdk/platform-tools/adb"
+          emulator="$sdk/emulator/emulator"
+          image='system-images;android-35;google_apis;x86_64'
+          serial=emulator-5554
+          port=5554
+          pid=''
+          bundle=org.mamoor.batch007.uiprobe
+          installed=0
+          fixture_prepared=0
+          repo="$GITHUB_WORKSPACE"
+          report="$RUNNER_TEMP/mamoor-android-junit.xml"
+          rm -f -- "$report"
+          verify_adb_detached() {
+            local attempt listing
+            for (( attempt=1; attempt<=5; attempt++ )); do
+              if listing="$(timeout 5 "$adb" devices)" &&
+                grep -Fxq 'List of devices attached' <<<"$listing" &&
+                ! awk -v serial="$serial" '$1 == serial { found=1 } END { exit !found }' <<<"$listing"; then
+                return 0
+              fi
+              if (( attempt < 5 )); then sleep 2; fi
+            done
+            return 1
+          }
+          cleanup() {
+            local prior=$? clean=0
+            trap - EXIT
+            set +e
+            if (( installed == 1 )); then
+              timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle" >/dev/null 2>&1 || true
+              timeout 25 "$adb" -s "$serial" uninstall "$bundle" || clean=1
+              remaining="$(timeout 10 "$adb" -s "$serial" shell pm list packages "$bundle")" || clean=1
+              grep -q "^package:$bundle" <<<"$remaining" && clean=1
+              if (( clean == 0 )); then echo ANDROID_FIXTURE_UNINSTALLED; fi
+            fi
+            if [[ -n "$pid" ]]; then
+              timeout 12 "$adb" -s "$serial" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
+              for _ in {1..10}; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+              done
+              if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" 2>/dev/null || clean=1
+              fi
+              wait "$pid" 2>/dev/null || true
+              if kill -0 "$pid" 2>/dev/null; then
+                echo ANDROID_CLEANUP_PROCESS_FAIL >&2
+                clean=1
+              else
+                echo ANDROID_CLEANUP_PROCESS_PASS
+              fi
+              if verify_adb_detached; then
+                echo ANDROID_CLEANUP_ADB_PASS
+              else
+                echo ANDROID_CLEANUP_ADB_FAIL >&2
+                clean=1
+              fi
+            fi
+            if [[ -s "$work/kvm.acl" ]]; then
+              if sudo -n setfacl --restore="$work/kvm.acl" &&
+                getfacl -p /dev/kvm | cmp -s - "$work/kvm.acl"; then
+                echo ANDROID_CLEANUP_KVM_ACL_PASS
+              else
+                echo ANDROID_CLEANUP_KVM_ACL_FAIL >&2
+                clean=1
+              fi
+            fi
+            if (( fixture_prepared == 1 )); then
+              cd "$repo" || clean=1
+              cp "$work/entry.tsx" apps/universal/src/app/index.tsx || clean=1
+              cp "$work/app.json" apps/universal/app.json || clean=1
+              rm -rf -- apps/universal/android || clean=1
+              [[ ! -e apps/universal/android ]] || clean=1
+              if git diff --quiet -- apps/universal/src/app/index.tsx apps/universal/app.json pnpm-lock.yaml &&
+                [[ ! -e apps/universal/android ]]; then
+                echo ANDROID_CLEANUP_FIXTURE_TREE_PASS
+              else
+                echo ANDROID_CLEANUP_FIXTURE_TREE_FAIL >&2
+                clean=1
+              fi
+            fi
+            rm -rf -- "$work" || clean=1
+            if [[ ! -e "$work" ]]; then
+              echo ANDROID_CLEANUP_SCRATCH_PASS
+            else
+              echo ANDROID_CLEANUP_SCRATCH_FAIL >&2
+              clean=1
+            fi
+            if (( clean == 0 )); then
+              echo 'ANDROID_TEMP_RESOURCES_REMOVED'
+            else
+              echo 'ANDROID_CLEANUP_FAILED'
+              exit 1
+            fi
+            exit "$prior"
+          }
+          trap cleanup EXIT
+          printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
+          cd "$repo"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 9ea2722b6c9c195c732a9b1337c91f91218f2273
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          test ! -e apps/universal/.env.local
+          test ! -e apps/universal/android
+          test "$(node --version)" = v22.23.5
+          npm install --prefix "$work/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$work/tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+          # The pinned RN 0.86.3 included build checks Maven Central before the
+          # Gradle Plugin Portal for Foojay 1.0.0. Maven Central may return 429
+          # for its absent plugin marker; use the authoritative plugin portal first.
+          python3 - <<'FOOJAY_REPO_PY'
+          from pathlib import Path
+          matches = list(Path('node_modules/.pnpm').glob(
+              '@react-native+gradle-plugin@0.86.3/node_modules/@react-native/gradle-plugin/settings.gradle.kts'
+          ))
+          assert len(matches) == 1, 'Expected exactly one pinned RN Gradle settings file'
+          path = matches[0]
+          original = path.read_text()
+          before = '    mavenCentral()\n    google()\n    gradlePluginPortal()'
+          after = '    gradlePluginPortal()\n    google()\n    mavenCentral()'
+          assert original.count(before) == 1
+          assert original.count('id("org.gradle.toolchains.foojay-resolver-convention").version("1.0.0")') == 1
+          updated = original.replace(before, after)
+          assert updated.replace(after, before) == original
+          path.write_text(updated)
+          print('ANDROID_FOOJAY_PLUGIN_PORTAL_FIRST_PASS')
+          FOOJAY_REPO_PY
+          cp apps/universal/src/app/index.tsx "$work/entry.tsx"
+          cp apps/universal/app.json "$work/app.json"
+          fixture_prepared=1
+          cp apps/universal/tests/native-ui-probe.tsx.txt apps/universal/src/app/index.tsx
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('apps/universal/app.json')
+          d = json.loads(p.read_text())
+          d['expo']['android'] = {'package': 'org.mamoor.batch007.uiprobe'}
+          p.write_text(json.dumps(d))
+          PY
+          pnpm run typecheck
+          pnpm --filter @mamoor/universal exec expo prebuild --platform android --no-install
+          java -version
+          if ! (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight.log" 2>&1; then
+            cat "$work/gradle-preflight.log"
+            exit 1
+          fi
+          echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
+          (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --stacktrace)
+          apk=apps/universal/android/app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          sha256sum "$apk"
+          echo ANDROID_FIXTURE_BUILD_PASS
+          # Diagnose whether the marker is present in the release bundle without exposing bundle bytes.
+          if ! python3 - "$apk" <<'FIXTURE_BUNDLE_PY'
+          from zipfile import ZipFile
+          import sys
+          with ZipFile(sys.argv[1]) as apk:
+              asset = apk.getinfo('assets/index.android.bundle')
+              if not 0 < asset.file_size <= 64 * 1024 * 1024:
+                  raise SystemExit(1)
+              found = b'MAMOOR_FIXTURE_SIGN_IN' in apk.read(asset)
+          print('ANDROID_FIXTURE_SIGN_IN_MARKER_PRESENT' if found else 'ANDROID_FIXTURE_SIGN_IN_MARKER_NOT_FOUND')
+          FIXTURE_BUNDLE_PY
+          then
+            echo ANDROID_FIXTURE_SIGN_IN_MARKER_UNAVAILABLE
+          fi
+          curl --fail --silent --show-error --location --max-time 180 --output "$work/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/maestro.zip
+          curl --fail --silent --show-error --location --max-time 30 --output "$work/checksums.txt" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/checksums_sha256.txt
+          expected=3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b
+          grep -Eq "^$expected[[:space:]]+\*?maestro\.zip$" "$work/checksums.txt"
+          printf '%s  %s\n' "$expected" "$work/maestro.zip" | sha256sum -c -
+          unzip -q "$work/maestro.zip" -d "$work"
+          maestro="$work/maestro/bin/maestro"
+          test -x "$maestro"
+          test "$("$maestro" --version)" = 2.6.1
+          echo MAESTRO_PIN_VERIFIED
+          if [[ ! -c /dev/kvm ]]; then
+            echo 'ANDROID_KVM_DEVICE_MISSING'
+            exit 1
+          fi
+          stat -c 'kvm owner=%U group=%G mode=%a' /dev/kvm
+          id
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            command -v getfacl >/dev/null && command -v setfacl >/dev/null || {
+              echo 'ANDROID_KVM_ACL_TOOLS_UNAVAILABLE'
+              exit 1
+            }
+            getfacl -p /dev/kvm > "$work/kvm.acl"
+            sudo -n setfacl -m "u:$(id -u):rw" /dev/kvm
+            test -r /dev/kvm && test -w /dev/kvm || {
+              echo 'ANDROID_KVM_DEVICE_ACCESS_DENIED'
+              exit 1
+            }
+            echo 'ANDROID_KVM_RUNNER_ACCESS_READY'
+          fi
+          packages=()
+          [[ -x "$emulator" ]] || packages+=(emulator)
+          [[ -x "$adb" ]] || packages+=(platform-tools)
+          [[ -d "$sdk/system-images/android-35/google_apis/x86_64" ]] || packages+=("$image")
+          if (( ${#packages[@]} )); then
+            if [[ ! -x "$sdkmanager" ]]; then
+              echo 'ANDROID_SDKMANAGER_UNAVAILABLE'
+              exit 1
+            fi
+            printf 'Installing Android SDK package: %s\n' "${packages[@]}"
+            timeout 360 "$sdkmanager" --sdk_root="$sdk" "${packages[@]}"
+          fi
+          test -x "$emulator" && test -x "$adb" && test -x "$avdmanager" || {
+            echo 'ANDROID_SDK_TOOLS_UNAVAILABLE'
+            exit 1
+          }
+          qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$qemu" || { echo 'ANDROID_QEMU_UNAVAILABLE'; exit 1; }
+          linked="$(ldd "$qemu")"
+          if grep -Eq '^[[:space:]]*libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' <<<"$linked"; then
+            echo 'Installing Android emulator runtime dependency libpulse0'
+            sudo -n timeout 90 apt-get -q update
+            sudo -n timeout 120 env DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends install libpulse0
+            linked="$(ldd "$qemu")"
+          fi
+          if grep -Eq '^[[:space:]]*libpulse\.so\.0[[:space:]]+=>[[:space:]]+not found' <<<"$linked"; then
+            echo 'ANDROID_LIBPULSE_STILL_MISSING'
+            exit 1
+          fi
+          "$emulator" -version
+          "$emulator" -accel-check
+          devices="$(timeout 10 "$adb" devices)"
+          if grep -q '^emulator-5554[[:space:]]' <<<"$devices"; then
+            echo 'ANDROID_EMULATOR_PORT_ALREADY_IN_USE'
+            exit 1
+          fi
+          timeout 45 "$avdmanager" create avd -n mamoor-qualification -k "$image" <<<no
+          "$emulator" -avd mamoor-qualification -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$work/emulator.log" 2>&1 &
+          pid=$!
+          boot_ready=0
+          deadline=$((SECONDS + 420))
+          while (( SECONDS < deadline )); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              tail -30 "$work/emulator.log"
+              echo 'ANDROID_EMULATOR_EXITED'
+              exit 1
+            fi
+            ready="$(timeout 6 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null || true)"
+            if [[ "${ready//$'\r'/}" == 1 ]]; then
+              api="$(timeout 8 "$adb" -s "$serial" shell getprop ro.build.version.sdk)"
+              test "${api//$'\r'/}" = 35
+              echo 'ANDROID_BOOT_READY API=35'
+              boot_ready=1
+              break
+            fi
+            sleep 4
+          done
+          if (( boot_ready != 1 )); then
+            tail -30 "$work/emulator.log"
+            echo ANDROID_BOOT_TIMEOUT
+            exit 1
+          fi
+          timeout 20 "$adb" -s "$serial" shell input keyevent 82
+          installed=1
+          timeout 120 "$adb" -s "$serial" install "$apk"
+          timeout 10 "$adb" -s "$serial" shell pm path "$bundle" | grep -q '^package:'
+          echo ANDROID_FIXTURE_INSTALL_PASS
+          launch_diagnostics() {
+            echo ANDROID_LAUNCH_DIAGNOSTICS
+            timeout 10 "$adb" -s "$serial" shell pidof "$bundle" || true
+            timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | tail -8 || true
+            timeout 10 "$adb" -s "$serial" logcat -d -t 250 -s AndroidRuntime:E ReactNativeJS:E ActivityTaskManager:W | tail -80 || true
+          }
+          timeout 20 "$adb" -s "$serial" shell input keyevent KEYCODE_WAKEUP
+          timeout 20 "$adb" -s "$serial" shell wm dismiss-keyguard
+          activity="$(timeout 15 "$adb" -s "$serial" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$bundle" | tr -d '\r' | tail -1)"
+          if [[ "$activity" != "$bundle/"* ]]; then
+            echo ANDROID_LAUNCHER_ACTIVITY_NOT_FOUND
+            launch_diagnostics
+            exit 1
+          fi
+          echo "ANDROID_LAUNCHER_ACTIVITY=$activity"
+          timeout 15 "$adb" -s "$serial" logcat -c
+          if ! timeout 45 "$adb" -s "$serial" shell am start -W -n "$activity" >"$work/launch.txt" 2>&1; then
+            cat "$work/launch.txt"
+            launch_diagnostics
+            exit 1
+          fi
+          cat "$work/launch.txt"
+          if ! grep -q "Status: ok" "$work/launch.txt"; then launch_diagnostics; exit 1; fi
+          sleep 5
+          if ! timeout 10 "$adb" -s "$serial" shell pidof "$bundle"; then launch_diagnostics; exit 1; fi
+          if ! timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"; then launch_diagnostics; exit 1; fi
+          echo ANDROID_FIXTURE_ADB_LAUNCH_PASS
+          # Verify the cold-launch rendered form without changing the Maestro scenario.
+          ui_ready=0
+          ui_remote=/sdcard/mamoor-auth-ready.xml
+          for attempt in 1 2 3 4; do
+            if timeout 8 "$adb" -s "$serial" shell rm -f "$ui_remote" &&
+              timeout 12 "$adb" -s "$serial" shell uiautomator dump "$ui_remote" >/dev/null 2>&1 &&
+              timeout 8 "$adb" -s "$serial" shell cat "$ui_remote" >"$work/auth-ready.xml" &&
+              python3 - "$work/auth-ready.xml" "$bundle" <<'UI_READY_PY'
+          import sys, xml.etree.ElementTree as ET
+          try:
+              ids = {
+                  x.get('resource-id', '').rsplit('/', 1)[-1]
+                  for x in ET.parse(sys.argv[1]).iter('node')
+                  if x.get('package') == sys.argv[2]
+              }
+          except (ET.ParseError, OSError):
+              raise SystemExit(1)
+          raise SystemExit(0 if {'auth-heading', 'auth-email', 'auth-submit'} <= ids else 1)
+          UI_READY_PY
+            then
+              ui_ready=1
+              break
+            fi
+            if (( attempt < 4 )); then sleep 2; fi
+          done
+          timeout 8 "$adb" -s "$serial" shell rm -f "$ui_remote"
+          rm -f -- "$work/auth-ready.xml"
+          if (( ui_ready != 1 )); then
+            echo ANDROID_INITIAL_FORM_READINESS_FAILED >&2
+            launch_diagnostics
+            exit 1
+          fi
+          echo ANDROID_INITIAL_FORM_READINESS_PASS
+          timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
+          if timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
+            echo ANDROID_MAESTRO_EXIT_OK
+          else
+            status=$?
+            launch_diagnostics
+            # Copy only bounded fixed counters from the disposable fixture's JS log.
+            # Read the finite main ring buffer; last-N raw messages can omit earlier JS markers.
+            if markers=$(timeout 12 "$adb" -s "$serial" logcat -b main -d -v raw -s ReactNativeJS:V |
+              grep -Eo 'MAMOOR_FIXTURE_SIGN_IN email_match=[01] password_match=[01]' |
+              tail -n 8); then
+              printf '%s\n' "$markers"
+            else
+              echo ANDROID_FIXTURE_SIGN_IN_LOG_UNAVAILABLE
+            fi
+            # Retain only synthetic auth resource IDs, bounds and visibility-related attributes.
+            if timeout 15 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-auth-diagnostic.xml >/dev/null 2>&1; then
+              timeout 10 "$adb" -s "$serial" shell cat /sdcard/mamoor-auth-diagnostic.xml >"$work/hierarchy.xml" || true
+              python3 - "$work/hierarchy.xml" <<'PY' || true
+          import sys, xml.etree.ElementTree as ET
+          for n in ET.parse(sys.argv[1]).getroot().iter('node'):
+              rid = n.get('resource-id', '')
+              if rid.rsplit('/', 1)[-1].startswith('auth-') or n.get('scrollable') == 'true':
+                  print('AUTH_LAYOUT', rid, n.get('bounds'), 'scrollable='+n.get('scrollable', ''), 'enabled='+n.get('enabled', ''))
+          PY
+              timeout 10 "$adb" -s "$serial" shell rm -f /sdcard/mamoor-auth-diagnostic.xml || true
+            fi
+            if ! python3 - "$work/output" "$work/debug" <<'ANDROID_META_PY'
+          import json
+          import pathlib
+          import sys
+          
+          allowed_status = {'RUNNING', 'COMPLETED', 'FAILED', 'SKIPPED', 'WARNED', 'PENDING'}
+          allowed_kinds = {
+              'scrollUntilVisible': 'scroll', 'tapOnElement': 'tap',
+              'assertCommand': 'assert', 'assertConditionCommand': 'assert',
+              'hideKeyboardCommand': 'hide_keyboard', 'inputTextCommand': 'input',
+              'eraseTextCommand': 'erase', 'launchAppCommand': 'launch', 'pressKeyCommand': 'press',
+          }
+          paths = [
+              path for arg in sys.argv[1:] for path in pathlib.Path(arg).rglob('commands-*.json')
+              if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16 * 1024 * 1024
+          ]
+          if len(paths) != 1:
+              print('ANDROID_MAESTRO_METADATA_UNAVAILABLE')
+              raise SystemExit(0)
+          rows = json.loads(paths[0].read_text(encoding='utf-8'))
+          if not isinstance(rows, list):
+              print('ANDROID_MAESTRO_METADATA_UNAVAILABLE')
+              raise SystemExit(0)
+          events = []
+          for row in rows:
+              if not isinstance(row, dict):
+                  continue
+              meta, cmd = row.get('metadata'), row.get('command')
+              if not isinstance(meta, dict) or not isinstance(cmd, dict):
+                  continue
+              status, seq = meta.get('status'), meta.get('sequenceNumber')
+              if not isinstance(status, str) or status not in allowed_status:
+                  continue
+              if type(seq) is not int or not 0 <= seq <= 10000:
+                  continue
+              kind = next((val for key, val in allowed_kinds.items() if cmd.get(key) is not None), 'other')
+              events.append((seq, status, kind))
+          if not events:
+              print('ANDROID_MAESTRO_METADATA_UNAVAILABLE')
+          else:
+              print('ANDROID_MAESTRO_METADATA_COUNT', len(events))
+              for seq, status, kind in sorted(events)[-12:]:
+                  print('ANDROID_MAESTRO_METADATA', seq, status, kind)
+          ANDROID_META_PY
+            then
+              echo ANDROID_MAESTRO_METADATA_UNAVAILABLE
+            fi
+            exit "$status"
+          fi
+          test -s "$report"
+          python3 - "$report" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter('testcase'))
+          assert cases, 'No JUnit test cases'
+          assert all(c.find('failure') is None and c.find('error') is None and c.find('skipped') is None for c in cases), 'Nonpassing JUnit cases'
+          for suite in root.iter('testsuite'):
+              assert all(int(suite.get(k, '0')) == 0 for k in ('failures', 'errors', 'skipped'))
+          print(f'ANDROID_MAESTRO_JUNIT_PASS cases={len(cases)}')
+          PY
+          sha256sum "$report"
+          echo ANDROID_MAESTRO_FLOW_PASS
+      - name: Retain synthetic JUnit report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mamoor-android-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mamoor-android-junit.xml
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Remove temporary JUnit file
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "$RUNNER_TEMP/mamoor-android-junit.xml"
+          test ! -e "$RUNNER_TEMP/mamoor-android-junit.xml"
+          echo ANDROID_JUNIT_TEMP_REMOVED
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 50
+    env:
+      CI: 'true'
+      EXPO_NO_DOTENV: '1'
+      MAESTRO_CLI_NO_ANALYTICS: 'true'
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+      MAESTRO_DISABLE_UPDATE_CHECK: 'true'
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Build and test disposable iOS UI fixture
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash -n "$0"
+          trap 'printf "IOS_PREFLIGHT_FAILED line=%s exit=%s\n" "$LINENO" "$?" >&2' ERR
+          arch=$(uname -m)
+          printf 'Architecture: %s\n' "$arch"
+          test "$arch" = arm64
+          xcode=$(xcodebuild -version)
+          printf '%s\n' "$xcode"
+          test "${xcode%%$'\n'*}" = 'Xcode 26.4.1'
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          printf 'Simulator SDK: %s\n' "$sdk"
+          test "$sdk" = 26.4
+          if ! command -v gtimeout >/dev/null; then
+            echo IOS_COREUTILS_INSTALL_REQUIRED
+            command -v brew
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install coreutils
+            export PATH="$(brew --prefix coreutils)/bin:$PATH"
+          fi
+          command -v gtimeout
+          gtimeout --version
+          command -v pod
+          pod --version
+          command -v python3
+          python3 --version
+          echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
+          trap - ERR
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 9ea2722b6c9c195c732a9b1337c91f91218f2273
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
+          test ! -e apps/universal/ios
+          test ! -e apps/universal/.env.local
+          unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+          work=$(mktemp -d "$RUNNER_TEMP/mamoor-ios-smoke.XXXXXX")
+          repo="$GITHUB_WORKSPACE"
+          device=''
+          bundle=org.mamoor.batch007.iosprobe
+          prepared=0
+          report="$RUNNER_TEMP/mamoor-ios-junit.xml"
+          rm -f -- "$report"
+          cleanup() {
+            local prior=$? clean=0
+            trap - EXIT
+            set +e
+            if [[ -n "$device" ]]; then
+              gtimeout 20 xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
+              gtimeout 60 xcrun simctl delete "$device" || clean=1
+              xcrun simctl list -j devices | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; assert not any(x.get("udid")==sys.argv[1] for rows in d.values() for x in rows)' "$device" || clean=1
+            fi
+            if (( prepared == 1 )); then
+              cd "$repo" || clean=1
+              cp "$work/app.json" apps/universal/app.json || clean=1
+              cp "$work/package.json" apps/universal/package.json || clean=1
+              cp "$work/entry.tsx" apps/universal/src/app/index.tsx || clean=1
+              rm -rf -- apps/universal/ios || clean=1
+              test ! -e apps/universal/ios || clean=1
+              git diff --exit-code || clean=1
+            fi
+            rm -rf -- "$work" || clean=1
+            test ! -e "$work" || clean=1
+            if (( clean != 0 )); then echo IOS_BUILD_SMOKE_CLEANUP_FAIL; exit 1; fi
+            echo IOS_BUILD_SMOKE_CLEANUP_PASS
+            exit "$prior"
+          }
+          trap cleanup EXIT
+          npm install --prefix "$work/tools" --ignore-scripts --save-exact pnpm@11.29.0
+          export PATH="$work/tools/node_modules/.bin:$PATH"
+          test "$(pnpm --version)" = 11.29.0
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+          git diff --exit-code -- pnpm-lock.yaml
+          cp apps/universal/app.json "$work/app.json"
+          cp apps/universal/package.json "$work/package.json"
+          cp apps/universal/src/app/index.tsx "$work/entry.tsx"
+          prepared=1
+          cp apps/universal/tests/native-ui-probe.tsx.txt apps/universal/src/app/index.tsx
+          pnpm run typecheck
+          export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          curl -fsSL --max-time 180 -o "$work/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.13.0/maestro.zip
+          printf '%s  %s\n' ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff "$work/maestro.zip" | shasum -a 256 -c -
+          unzip -q "$work/maestro.zip" -d "$work"
+          maestro="$work/maestro/bin/maestro"
+          test "$("$maestro" --version)" = 2.13.0
+          "$maestro" check-syntax apps/universal/tests/maestro/auth-ui.yaml
+          echo IOS_MAESTRO_PIN_VERIFIED
+          python3 - "$bundle" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path('apps/universal/app.json')
+          d=json.loads(p.read_text())
+          d['expo']['ios']={**d['expo'].get('ios',{}),'bundleIdentifier':sys.argv[1]}
+          p.write_text(json.dumps(d))
+          PY
+          pnpm --filter @mamoor/universal exec expo prebuild --platform ios --no-install
+          (cd apps/universal/ios && gtimeout 600 pod install)
+          workspace=apps/universal/ios/Mamoor.xcworkspace
+          test -d "$workspace"
+          xcodebuild -list -json -workspace "$workspace" > "$work/schemes.json"
+          python3 -c 'import json,sys; assert "Mamoor" in json.load(open(sys.argv[1]))["workspace"]["schemes"]' "$work/schemes.json"
+          echo IOS_BUILD_CONFIGURATION_PASS
+          gtimeout 1500 xcodebuild -workspace "$workspace" -scheme Mamoor -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/derived" CODE_SIGNING_ALLOWED=NO build > "$work/build.log" 2>&1 || { tail -100 "$work/build.log"; exit 1; }
+          tail -20 "$work/build.log"
+          app="$work/derived/Build/Products/Release-iphonesimulator/Mamoor.app"
+          test -d "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = "$bundle"
+          test -s "$app/main.jsbundle"
+          echo IOS_APPLICATION_BUILD_PASS
+          device=$(gtimeout 30 xcrun simctl create "Mamoor-build-smoke-$GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-4)
+          [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]]
+          run_stage() {
+            local stage="$1" status
+            shift
+            printf 'IOS_STAGE_BEGIN %s\n' "$stage"
+            if "$@"; then
+              printf 'IOS_STAGE_PASS %s\n' "$stage"
+            else
+              status=$?
+              printf 'IOS_STAGE_FAIL %s exit=%s\n' "$stage" "$status" >&2
+              return "$status"
+            fi
+          }
+          run_stage boot gtimeout 300 xcrun simctl bootstatus "$device" -b
+          run_stage install gtimeout 180 xcrun simctl install "$device" "$app"
+          run_stage container gtimeout 60 xcrun simctl get_app_container "$device" "$bundle" app
+          run_stage launch gtimeout 120 xcrun simctl launch "$device" "$bundle" | tee "$work/launch.txt"
+          grep -Eq '^org\.mamoor\.batch007\.iosprobe: [0-9]+$' "$work/launch.txt"
+          sleep 5
+          run_stage recheck gtimeout 90 xcrun simctl launch "$device" "$bundle" | tee "$work/recheck.txt"
+          grep -Eq '^org\.mamoor\.batch007\.iosprobe: [0-9]+$' "$work/recheck.txt"
+          echo IOS_APPLICATION_LAUNCH_PASS
+          xcrun simctl terminate "$device" "$bundle"
+          if MAESTRO_DRIVER_STARTUP_TIMEOUT=180000 gtimeout 600 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
+            :
+          else
+              diag_rc=$?
+              if ! python3 - "$work/output" "$work/debug" <<'IOS_META_PY'
+          import json
+          import pathlib
+          import sys
+          
+          allowed_status = {'RUNNING', 'COMPLETED', 'FAILED', 'SKIPPED', 'WARNED', 'PENDING'}
+          allowed_kinds = {
+              'scrollUntilVisible': 'scroll', 'tapOnElement': 'tap',
+              'assertCommand': 'assert', 'assertConditionCommand': 'assert',
+              'hideKeyboardCommand': 'hide_keyboard', 'inputTextCommand': 'input',
+              'eraseTextCommand': 'erase', 'launchAppCommand': 'launch', 'pressKeyCommand': 'press',
+          }
+          paths = [
+              path for arg in sys.argv[1:] for name in ('commands-*.json', 'commands.json')
+              for path in pathlib.Path(arg).rglob(name)
+              if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16 * 1024 * 1024
+          ]
+          if len(paths) != 1:
+              print('IOS_MAESTRO_METADATA_UNAVAILABLE')
+              raise SystemExit(0)
+          rows = json.loads(paths[0].read_text(encoding='utf-8'))
+          if not isinstance(rows, list):
+              print('IOS_MAESTRO_METADATA_UNAVAILABLE')
+              raise SystemExit(0)
+          events = []
+          for row in rows:
+              if not isinstance(row, dict):
+                  continue
+              meta, cmd = row.get('metadata'), row.get('command')
+              if not isinstance(meta, dict) or not isinstance(cmd, dict):
+                  continue
+              status, seq = meta.get('status'), meta.get('sequenceNumber')
+              if not isinstance(status, str) or status not in allowed_status:
+                  continue
+              if type(seq) is not int or not 0 <= seq <= 10000:
+                  continue
+              kind = next((val for key, val in allowed_kinds.items() if cmd.get(key) is not None), 'other')
+              events.append((seq, status, kind))
+          if not events:
+              print('IOS_MAESTRO_METADATA_UNAVAILABLE')
+          else:
+              print('IOS_MAESTRO_METADATA_COUNT', len(events))
+              for seq, status, kind in sorted(events)[-12:]:
+                  print('IOS_MAESTRO_METADATA', seq, status, kind)
+              failed_asserts = []
+              for row in rows:
+                  meta, cmd = row.get('metadata'), row.get('command')
+                  if not isinstance(meta, dict) or meta.get('status') != 'FAILED' or not isinstance(cmd, dict):
+                      continue
+                  if not any(cmd.get(key) is not None for key in ('assertCommand', 'assertConditionCommand')):
+                      continue
+                  safe = {}
+                  def collect(node):
+                      if isinstance(node, dict):
+                          for key, value in node.items():
+                              if key in ('id', 'text') and isinstance(value, str) and len(value) <= 120:
+                                  safe[key] = value
+                              else:
+                                  collect(value)
+                      elif isinstance(node, list):
+                          for value in node:
+                              collect(value)
+                  collect(cmd)
+                  failed_asserts.append((meta.get('sequenceNumber'), safe))
+              for seq, safe in failed_asserts:
+                  print('IOS_MAESTRO_FAILED_ASSERT', seq, json.dumps(safe, ensure_ascii=False, sort_keys=True))
+          IOS_META_PY
+              then
+                echo IOS_MAESTRO_METADATA_UNAVAILABLE
+              fi
+              exit "$diag_rc"
+          fi
+          test -s "$report"
+          python3 - "$report" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter('testcase'))
+          assert cases and all(c.find(tag) is None for c in cases for tag in ('failure', 'error', 'skipped'))
+          for suite in root.iter('testsuite'):
+              assert all(int(suite.get(k, '0')) == 0 for k in ('failures', 'errors', 'skipped'))
+          print(f'IOS_MAESTRO_JUNIT_PASS cases={len(cases)}')
+          PY
+          echo IOS_MAESTRO_FLOW_PASS
+      - name: Retain synthetic JUnit report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mamoor-ios-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mamoor-ios-junit.xml
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Remove temporary JUnit file
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "$RUNNER_TEMP/mamoor-ios-junit.xml"
+          test ! -e "$RUNNER_TEMP/mamoor-ios-junit.xml"
+          echo IOS_JUNIT_TEMP_REMOVED
