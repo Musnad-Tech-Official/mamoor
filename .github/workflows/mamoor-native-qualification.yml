@@ -693,6 +693,28 @@ jobs:
               print('IOS_MAESTRO_METADATA_COUNT', len(events))
               for seq, status, kind in sorted(events)[-12:]:
                   print('IOS_MAESTRO_METADATA', seq, status, kind)
+              failed_asserts = []
+              for row in rows:
+                  meta, cmd = row.get('metadata'), row.get('command')
+                  if not isinstance(meta, dict) or meta.get('status') != 'FAILED' or not isinstance(cmd, dict):
+                      continue
+                  if not any(cmd.get(key) is not None for key in ('assertCommand', 'assertConditionCommand')):
+                      continue
+                  safe = {}
+                  def collect(node):
+                      if isinstance(node, dict):
+                          for key, value in node.items():
+                              if key in ('id', 'text') and isinstance(value, str) and len(value) <= 120:
+                                  safe[key] = value
+                              else:
+                                  collect(value)
+                      elif isinstance(node, list):
+                          for value in node:
+                              collect(value)
+                  collect(cmd)
+                  failed_asserts.append((meta.get('sequenceNumber'), safe))
+              for seq, safe in failed_asserts:
+                  print('IOS_MAESTRO_FAILED_ASSERT', seq, json.dumps(safe, ensure_ascii=False, sort_keys=True))
           IOS_META_PY
               then
                 echo IOS_MAESTRO_METADATA_UNAVAILABLE
