@@ -1,11 +1,23 @@
 import { APP_NAME, APP_NAME_AR } from '@mamoor/config';
 import { fontFamily, spacing, typeScale } from '@mamoor/ui';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFontStatus } from '../providers/FontProvider';
 import { useTheme } from '../providers/ThemeProvider';
+import { AuthScreen } from '../components/auth/AuthScreen';
+import { getAppSession } from '../lib/auth/app-session';
 
-export default function FoundationScreen() {
+export default function EntryScreen() {
+  const [session, setSession] =
+    useState<ReturnType<typeof getAppSession>>(null);
+  useEffect(() => {
+    setSession(getAppSession());
+  }, []);
+  return session ? <AuthScreen {...session} /> : <FoundationScreen />;
+}
+
+function FoundationScreen() {
   const { colors } = useTheme();
   const status = useFontStatus();
   return (

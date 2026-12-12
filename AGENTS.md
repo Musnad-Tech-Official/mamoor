@@ -33,6 +33,12 @@ The project is already registered in ACES. Preserve approved baselines and histo
 
 ## V4 operational controls
 
+### Adaptive model routing
+
+- Use deterministic tools for routine work. For delegated work, check the runtime model inventory and select the least capable verified model and reasoning effort that can meet the task's quality and risk requirements. Prefer lightweight models for documentation and monitoring, balanced coding models for implementation and tests, and stronger models for architecture, complex debugging, and security.
+- Pass explicit supported model and reasoning overrides. Adjust them when task complexity, risk, or observed quality changes. Record the model, effort, rationale, and result in the private batch checkpoint. Add runtime configuration only when the runtime's support for it has been verified.
+- Default to at most two concurrent subagents and document the rationale for expanding. Give each agent the minimum context and a distinct scope to avoid duplicate work and conflicting edits. The lead owns planning, integration, verification, and gates. Apply independent review requirements separately.
+
 - Use one approved execution preview for its stated lifecycle. Verify scope, current assignment, risk, expiry, and affected G3 capabilities; reuse valid evidence. Infrastructure setup uses scoped readiness without circular dependencies. No standalone test engine is required: use qualified project-native CI and actual applicable tests.
 - Direct is the default. Delegated or Hybrid assignments require approved reassignment authority and verified capabilities. Separate immutable task scope from actor assignment; preserve checkpoints, prevent concurrent writes, and do not repeat unaffected work.
 - Persist private factual execution checkpoints before and after material mutations (INTENT, OBSERVED, RECONCILED, BLOCKED), including exact revision, authority, expected outcome, evidence and next safe action. On resume, inspect actual outcome before retrying. If safe durable recovery is unavailable, stop affected mutations. No private journal in this public repository.

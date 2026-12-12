@@ -272,6 +272,8 @@ test('native UI selector contract targets controls independently of locale', () 
   assert.deepEqual(actual.action.sort(), [
     'auth-activate',
     'auth-back',
+    'auth-contexts',
+    'auth-contexts-back',
     'auth-enroll',
     'auth-factors',
     'auth-forgot',

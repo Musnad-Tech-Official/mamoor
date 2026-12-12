@@ -17,3 +17,15 @@ The initial migration creates a private, empty foundation schema. Neither anonym
 Stop if the target, schema state, or migration history differs from expectations. If an apply response is ambiguous, inspect remote history and catalog state before taking any further action. Do not blindly retry, reset the remote database, drop objects, or repair migration history. If a migration was applied but its repository write failed, recover the exact recorded SQL and version in the authorized branch. If remote state and history disagree, stop and obtain approval for a corrective forward migration. Never silently change existing history.
 
 No administrative credentials, real student data, or private engineering documentation belong in this repository.
+
+## Disposable authorization validation
+
+Run the authorization migrations in timestamp order after the foundation migration
+on an empty, isolated Supabase CLI stack. Use the provider's admin test fixture
+API to provision synthetic identities. Pass their generated IDs to the SQL
+assertions using psql variables. The assertions roll back their app-owned
+fixtures. The local harness must delete provider fixtures and verify teardown.
+
+These additive files have no hosted apply authorization. For disposable recovery,
+stop the run and remove only its own stack and volumes, create a fresh isolated
+stack, reapply the ordered migrations and rerun the same assertions.

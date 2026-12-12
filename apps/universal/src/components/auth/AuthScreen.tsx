@@ -19,6 +19,8 @@ import type {
 } from '../../lib/auth/controller';
 import { createIdentityLifecycle } from '../../lib/auth/lifecycle';
 import type { AuthCallback } from '../../lib/auth/callback';
+import type { AuthorizationTransport } from '../../lib/auth/authorization';
+import { AuthorizationContexts } from './AuthorizationContexts';
 import type {
   AuthScreenActions,
   MfaStatus,
@@ -29,7 +31,7 @@ import { useTheme } from '../../providers/ThemeProvider';
 
 type Identity = ReturnType<typeof createIdentityController>;
 type Lifecycle = ReturnType<typeof createIdentityLifecycle>;
-type Mode = 'login' | 'activate' | 'forgot' | 'reset' | 'mfa';
+type Mode = 'login' | 'activate' | 'forgot' | 'reset' | 'mfa' | 'contexts';
 
 const copy = {
   ar: {
@@ -39,6 +41,7 @@ const copy = {
     forgot: 'نسيت كلمة المرور؟',
     reset: 'إعادة تعيين كلمة المرور',
     mfa: 'التحقق متعدد العوامل',
+    contexts: 'اختيار المسجد والدور',
     factors: 'التحقق من عوامل المصادقة',
     enroll: 'إعداد تطبيق المصادقة',
     factor: 'عامل المصادقة',
@@ -69,6 +72,7 @@ const copy = {
     forgot: 'Forgot password?',
     reset: 'Reset password',
     mfa: 'Multi-factor verification',
+    contexts: 'Choose mosque and role',
     factors: 'Check authentication factors',
     enroll: 'Set up authenticator',
     factor: 'Authenticator',
@@ -103,10 +107,12 @@ export function AuthScreen({
   identity,
   actions,
   initialCallback,
+  authorization,
 }: {
   identity: Identity;
   actions?: AuthScreenActions;
   initialCallback?: AuthCallback | null;
+  authorization?: AuthorizationTransport;
 }) {
   const { colors } = useTheme();
   const fontStatus = useFontStatus();
@@ -161,7 +167,9 @@ export function AuthScreen({
     const lifecycle = createIdentityLifecycle(identity, (next) => {
       setState(next);
       if (next.kind === 'signed-out')
-        setMode((previous) => (previous === 'mfa' ? 'login' : previous));
+        setMode((previous) =>
+          previous === 'mfa' || previous === 'contexts' ? 'login' : previous,
+        );
       if (next.kind === 'identity-verified') setToken('');
       if (next.kind === 'blocked') invalidate();
     });
@@ -391,6 +399,7 @@ export function AuthScreen({
 
   const verified = state.kind === 'identity-verified';
   const form = state.kind === 'signed-out' || (verified && mode === 'mfa');
+  const selectingContext = verified && mode === 'contexts' && authorization;
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
@@ -453,7 +462,7 @@ export function AuthScreen({
               {action('auth-logout', text.logout, logout)}
             </>
           )}
-          {verified && mode !== 'mfa' && (
+          {verified && mode !== 'mfa' && !selectingContext && (
             <>
               <Text
                 testID="auth-verified"
@@ -469,6 +478,19 @@ export function AuthScreen({
               </Text>
               {action('auth-mfa', text.mfa, () => navigate('mfa'), !actions)}
               {action('auth-logout', text.logout, logout)}
+              {authorization &&
+                action('auth-contexts', text.contexts, () =>
+                  navigate('contexts'),
+                )}
+            </>
+          )}
+          {selectingContext && (
+            <>
+              <AuthorizationContexts
+                language={language}
+                transport={authorization}
+              />
+              {action('auth-contexts-back', text.back, () => navigate('login'))}
             </>
           )}
           {form && (

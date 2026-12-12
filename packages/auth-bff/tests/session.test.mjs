@@ -7,7 +7,7 @@ const origin = 'https://example.test';
 const uid = '00000000-0000-4000-8000-000000000001';
 
 // Test-only serialized store. Not a durable or deployable session adapter.
-function fixture() {
+function fixture(authorization) {
   const records = new Map();
   const locks = new Map();
   let clock = 1000;
@@ -63,6 +63,7 @@ function fixture() {
     origin,
     store,
     provider,
+    authorization,
     now: () => clock,
   });
   function send(action, body = {}, cookie) {
@@ -222,4 +223,67 @@ test('serialized refresh and logout cannot resurrect a removed record', async ()
   assert.deepEqual(await (await f.send('restore', {}, cookie)).json(), {
     kind: 'signed-out',
   });
+});
+
+test('protected context endpoints check current eligibility and grant on the server', async () => {
+  const contextId = '00000000-0000-4000-8000-000000000008';
+  let active = true;
+  let granted = true;
+  const f = fixture({
+    eligible: async () => active,
+    contexts: async () =>
+      granted
+        ? [
+            {
+              id: contextId,
+              role: 'super_admin',
+              mosqueId: null,
+              halaqaId: null,
+            },
+          ]
+        : [],
+    validate: async (_, requested) => granted && requested === contextId,
+  });
+
+  const anonymous = await f.send('contexts');
+  assert.deepEqual(await anonymous.json(), { kind: 'signed-out' });
+
+  const cookie = await f.login();
+  const list = await f.send('contexts', {}, cookie);
+  assert.deepEqual(await list.json(), {
+    kind: 'contexts',
+    contexts: [
+      { id: contextId, role: 'super_admin', mosqueId: null, halaqaId: null },
+    ],
+  });
+  assert.match(list.headers.get('cache-control'), /no-store/);
+  const exact = await f.send('context/validate', { contextId }, cookie);
+  assert.deepEqual(await exact.json(), {
+    kind: 'context-validation',
+    allowed: true,
+  });
+  const inflated = await f.send(
+    'context/validate',
+    { contextId, actorId: uid },
+    cookie,
+  );
+  assert.equal(inflated.status, 503);
+
+  granted = false;
+  const returned = await f.send('context/validate', { contextId }, cookie);
+  assert.deepEqual(await returned.json(), {
+    kind: 'context-validation',
+    allowed: false,
+  });
+
+  active = false;
+  const suspended = await f.send('contexts', {}, cookie);
+  assert.deepEqual(await suspended.json(), { kind: 'signed-out' });
+  assert.equal(f.records.size, 0);
+  const attempted = await f.send('sign-in', {
+    email: 'user@example.test',
+    password: 'valid',
+  });
+  assert.deepEqual(await attempted.json(), { kind: 'signed-out' });
+  assert.equal(f.records.size, 0);
 });
