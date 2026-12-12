@@ -764,11 +764,20 @@ appId: ${APP_ID}
 
 # Resume without restarting the app
 - pressKey: Home
-- retry:
-    maxRetries: 1
+- runFlow:
+    when:
+      platform: Android
     commands:
-      - launchApp:
-          stopApp: false
+      - openLink: 'mamoor-wp008-probe:///'
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - retry:
+          maxRetries: 1
+          commands:
+            - launchApp:
+                stopApp: false
 - scrollUntilVisible:
     element:
       id: auth-verified
@@ -890,11 +899,20 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: auth-verified
 - pressKey: Home
-- retry:
-    maxRetries: 1
+- runFlow:
+    when:
+      platform: Android
     commands:
-      - launchApp:
-          stopApp: false
+      - openLink: 'mamoor-wp008-probe:///'
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - retry:
+          maxRetries: 1
+          commands:
+            - launchApp:
+                stopApp: false
 - scrollUntilVisible:
     element:
       id: auth-heading
