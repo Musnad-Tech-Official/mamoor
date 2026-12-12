@@ -6,8 +6,10 @@ import {
   type ThemePreference,
   themes,
 } from '@mamoor/ui';
+import { UiProvider } from '@mamoor/ui/components';
 import { createContext, type ReactNode, useContext, useState } from 'react';
 import { useColorScheme } from 'react-native';
+import { LocaleProvider, useLocale } from './LocaleProvider';
 
 type ThemeContextValue = {
   preference: ThemePreference;
@@ -31,7 +33,26 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setPreference,
   };
   return (
-    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+    <ThemeContext.Provider value={value}>
+      <LocaleProvider>
+        <ThemedUi colors={value.colors}>{children}</ThemedUi>
+      </LocaleProvider>
+    </ThemeContext.Provider>
+  );
+}
+
+function ThemedUi({
+  colors,
+  children,
+}: {
+  colors: SemanticColors;
+  children: ReactNode;
+}) {
+  const { locale } = useLocale();
+  return (
+    <UiProvider colors={colors} locale={locale}>
+      {children}
+    </UiProvider>
   );
 }
 
