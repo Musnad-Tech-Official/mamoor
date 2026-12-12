@@ -65,17 +65,24 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
     const local = await createFixture();
     const platform = await createFixture();
     const subject = await createFixture();
-    const client = make();
-    const login = await client.auth.signInWithPassword({
-      email: local.email,
-      password,
-    });
-    assert.equal(login.error, null);
-    const token = login.data.session.access_token;
-    const { session_id: session } = JSON.parse(
-      Buffer.from(token.split('.')[1], 'base64url'),
-    );
-    assert.match(session, UUID);
+    async function signIn(user) {
+      const client = make();
+      const result = await client.auth.signInWithPassword({
+        email: user.email,
+        password,
+      });
+      assert.equal(result.error, null);
+      const token = result.data.session.access_token;
+      const { session_id: session } = JSON.parse(
+        Buffer.from(token.split('.')[1], 'base64url'),
+      );
+      assert.match(session, UUID);
+      return { client, token, session };
+    }
+
+    const { client, token, session } = await signIn(local);
+    const platformAuth = await signIn(platform);
+    const subjectAuth = await signIn(subject);
 
     const fixture = [
       '-v',
@@ -86,6 +93,10 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
       'subject_user=' + subject.id,
       '-v',
       'local_session=' + session,
+      '-v',
+      'platform_session=' + platformAuth.session,
+      '-v',
+      'subject_session=' + subjectAuth.session,
     ];
     for (const [file, expected] of [
       ['authorization_foundation', 'AUTHORIZATION_FOUNDATION_PASS'],
@@ -98,6 +109,10 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
         'supabase/tests/' + file + '.test.sql',
       ]);
       assert(log.split(/\r?\n/).includes(expected));
+      if (file === 'authorization_rls')
+        assert(
+          log.split(/\r?\n/).includes('AUTHORIZATION_ACCOUNT_LIFECYCLE_PASS'),
+        );
     }
     marker('MATI_AUTHORIZATION_DATABASE_PASS');
 
@@ -215,6 +230,11 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
 
     assert.equal((await client.auth.signOut({ scope: 'local' })).error, null);
     assert.equal(await rpc(caller, 'mamoor_account_eligible'), false);
+    for (const fixture of [platformAuth, subjectAuth])
+      assert.equal(
+        (await fixture.client.auth.signOut({ scope: 'local' })).error,
+        null,
+      );
     marker('MATI_AUTHORIZATION_REAL_PROVIDER_PASS');
   } finally {
     if (users.length === 3 && users.every((user) => user.id)) {
