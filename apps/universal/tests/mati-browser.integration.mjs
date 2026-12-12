@@ -561,6 +561,15 @@ async function main() {
       ),
     );
     await click('Change mosque or role');
+    await click('Mosque administrator · Mosque ' + secondMosque);
+    await retry(() =>
+      evaluate(
+        'document.querySelector("[data-testid=authorization-protected-context]")?.textContent.includes(' +
+          JSON.stringify(secondMosque) +
+          ')',
+      ),
+    );
+    await click('Change mosque or role');
     await visible(secondMosque);
     fixtureSql(`UPDATE mamoor_authz.role_grants SET revoked_at = statement_timestamp()
       WHERE user_id = :'owner' AND mosque_id = :'second';`);
