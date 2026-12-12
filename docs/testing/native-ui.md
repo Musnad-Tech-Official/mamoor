@@ -1,6 +1,6 @@
 # Native UI qualification
 
-Status: both platforms passed the full synthetic AuthScreen flow, JUnit, and cleanup at commit `321ea9293b9456e0e00764c4410b4c811ed04231`: [Android run 48853808601](https://github.com/Musnad-Tech-Official/mamoor/actions/runs/48853808601) and [iOS run 48853808659](https://github.com/Musnad-Tech-Official/mamoor/actions/runs/48853808659). Final consolidated workflow and product PR qualification remain pending. Scope: TASK-036 presentation regression and reusable native CI. GitHub Actions is the sole approved test provider (DEC-223/224). The shared test contract is independent of the executor. This documentation does not deploy an application.
+Status: the consolidated Android/iOS workflow passed the full synthetic AuthScreen flow, JUnit, and cleanup at commit `420e0fd93da67bc9aaba98369f6b574205d61e5c` in [run 48900009962](https://github.com/Musnad-Tech-Official/mamoor/actions/runs/48900009962). Product PR qualification remains pending. Scope: TASK-036 presentation regression and reusable native CI. GitHub Actions is the sole approved test provider (DEC-223/224). The shared test contract is independent of the executor. This documentation does not deploy an application.
 
 ## Boundaries
 
@@ -68,7 +68,7 @@ For MFA use only the fixed synthetic values defined by the fixture. A UI fixture
 
 ## Evidence and retirement
 
-The paired runs above used the same source revision and the same shared Maestro scenario. Android reported `1/1 Flow Passed`, JUnit `cases=1`, fixture uninstall, and process, ADB, KVM ACL, fixture tree, scratch, and temporary report cleanup; retained JUnit artifact `16559664309` expires 2026-12-18. iOS reported `1/1 Flow Passed`, JUnit `cases=1`, application build, simulator boot/install/launch/recheck, simulator and temporary report cleanup; retained JUnit artifact `16562678469` expires 2026-12-18. These runs qualify the synthetic screen behavior. The final combined workflow, product branch, and post-merge checks need their own exact-revision evidence.
+The consolidated run above used one source revision and the same shared Maestro scenario on both platforms. Android reported `1/1 Flow Passed`, JUnit `cases=1`, fixture uninstall, and process, ADB, KVM ACL, fixture tree, scratch, and temporary report cleanup; retained JUnit artifact `16583843428` expires 2026-12-18. iOS reported `1/1 Flow Passed`, JUnit `cases=1`, application build, simulator boot/install/launch/recheck, simulator and temporary report cleanup; retained JUnit artifact `16585690264` expires 2026-12-19. These runs qualify the synthetic screen behavior and the combined workflow at that revision. Product PR and post-merge checks need their own exact-revision evidence.
 
 For each actual run retain the exact commit, platform and image, tool versions, unique run reference, test outcome and cleanup outcome. Require all scenario assertions, zero failed tests, and separately confirmed cleanup; a generic successful CI status without the expected evidence is insufficient. Preserve failure records. Never print real credentials or session material. Review the final source and exact-head CI/MATI before G4; retire temporary qualification-only harnesses after verified runtime proof while retaining the approved reusable infrastructure. Revert only scoped candidate changes if qualification fails. No merge or release is implied.
 
