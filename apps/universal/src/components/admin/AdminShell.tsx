@@ -26,7 +26,7 @@ export function AdminShell({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  const { colors, direction } = useUi();
+  const { colors, direction, locale } = useUi();
   const { width } = useWindowDimensions();
   const compact = width >= 768;
   const sidebar = width >= 1024;
@@ -46,7 +46,7 @@ export function AdminShell({
     </View>
   ) : null;
 
-  return (
+  const shell = (
     <SafeAreaView
       {...webDirection(direction)}
       style={[
@@ -78,6 +78,17 @@ export function AdminShell({
         {!compact ? nav : null}
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+
+  if (Platform.OS !== 'web') return shell;
+  return (
+    <div
+      lang={locale}
+      dir={direction}
+      style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}
+    >
+      {shell}
+    </div>
   );
 }
 
