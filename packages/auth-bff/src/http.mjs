@@ -142,6 +142,8 @@ export function createHttpBoundary(expectedOrigin) {
       '/auth/mfa/status': 'mfa-status',
       '/auth/mfa/enroll': 'mfa-enroll',
       '/auth/mfa/verify': 'mfa-verify',
+      '/auth/contexts': 'contexts',
+      '/auth/context/validate': 'validate-context',
     }[url.pathname];
     if (!action) throw new Error('Route rejected');
     const id = readSessionCookie(request.headers.get('cookie'));
@@ -150,6 +152,16 @@ export function createHttpBoundary(expectedOrigin) {
     const exact = (...fields) =>
       keys.length === fields.length &&
       fields.every((field) => Object.hasOwn(body, field));
+    if (action === 'validate-context') {
+      if (
+        !id ||
+        !exact('contextId') ||
+        typeof body.contextId !== 'string' ||
+        !UUID.test(body.contextId)
+      )
+        throw new Error('Request rejected');
+      return { action, id, contextId: body.contextId };
+    }
     if (action === 'recovery-request') {
       if (
         id !== null ||
@@ -232,7 +244,7 @@ export function identityResponse(state, cookie = null) {
   return privateResponse(body, status, cookie);
 }
 
-function privateResponse(body, status, cookie = null) {
+export function privateResponse(body, status, cookie = null) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store, private',

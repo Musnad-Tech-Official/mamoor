@@ -162,8 +162,8 @@ jobs:
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 9ea2722b6c9c195c732a9b1337c91f91218f2273
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = b9e571523d66983d87551cabd5222060c303f634
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -202,6 +202,7 @@ jobs:
           from pathlib import Path
           p = Path('apps/universal/app.json')
           d = json.loads(p.read_text())
+          d['expo']['scheme'] = 'mamoor-wp008-probe'
           d['expo']['android'] = {'package': 'org.mamoor.batch007.uiprobe'}
           p.write_text(json.dumps(d))
           PY
@@ -388,6 +389,16 @@ jobs:
             exit 1
           fi
           echo ANDROID_INITIAL_FORM_READINESS_PASS
+          # Resolve and exercise the fixture-only Android resume route.
+          resume_uri='mamoor-wp008-probe:///'
+          timeout 10 "$adb" -s "$serial" shell cmd package resolve-activity --brief -a android.intent.action.VIEW -d "$resume_uri" | grep -F "$bundle/"
+          fixture_pid=$(timeout 10 "$adb" -s "$serial" shell pidof "$bundle" | tr -d '\r')
+          test -n "$fixture_pid"
+          timeout 10 "$adb" -s "$serial" shell input keyevent KEYCODE_HOME
+          timeout 20 "$adb" -s "$serial" shell am start -W -a android.intent.action.VIEW -d "$resume_uri" | grep -F 'Status: ok'
+          test "$(timeout 10 "$adb" -s "$serial" shell pidof "$bundle" | tr -d '\r')" = "$fixture_pid"
+          timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"
+          echo ANDROID_FIXTURE_RESUME_ROUTE_PASS
           timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
           if timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
             echo ANDROID_MAESTRO_EXIT_OK
@@ -541,8 +552,8 @@ jobs:
           echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 9ea2722b6c9c195c732a9b1337c91f91218f2273
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = cf535ec6a5399dd89d52b76a46988756c12a0285
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = b9e571523d66983d87551cabd5222060c303f634
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY

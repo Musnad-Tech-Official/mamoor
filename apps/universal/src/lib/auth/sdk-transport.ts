@@ -16,6 +16,7 @@ export interface NativeAuthPort {
 export function createSdkTransport(
   auth: NativeAuthPort,
   clear: () => Promise<void>,
+  eligible?: () => Promise<boolean>,
 ): IdentityTransport {
   const unavailable: IdentityResult = Object.freeze({ kind: 'unavailable' });
   // A lost or ambiguous sign-in response can have created an upstream session.
@@ -31,6 +32,15 @@ export function createSdkTransport(
       data.user.id !== session.user.id
     )
       return unavailable;
+    if (eligible && !(await eligible())) {
+      try {
+        const result = await auth.signOut({ scope: 'local' });
+        if (result.error) return unavailable;
+        return { kind: 'signed-out' };
+      } finally {
+        await clear();
+      }
+    }
     return { kind: 'verified', userId: data.user.id };
   }
   return Object.freeze({

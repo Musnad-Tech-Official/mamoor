@@ -2,6 +2,7 @@
 import { AuthScreen } from '../components/auth/AuthScreen';
 import { createIdentityController } from '../lib/auth/controller';
 import type { AuthScreenActions } from '../lib/auth/actions';
+import type { AuthorizationTransport } from '../lib/auth/authorization';
 
 console.info('MAMOOR_FIXTURE_TRACE_READY');
 
@@ -63,6 +64,29 @@ const actions: AuthScreenActions = {
   },
 };
 
+const contextId = '11111111-1111-4111-8111-111111111001';
+const secondContextId = '11111111-1111-4111-8111-111111111002';
+let secondContextVisited = false;
+const authorization: AuthorizationTransport = {
+  async contexts() {
+    if (!signedIn || !elevated) return [];
+    return [contextId, secondContextId].map((id) => ({
+      id,
+      role: 'mosque_admin',
+      mosqueId: id,
+      halaqaId: null,
+    }));
+  },
+  async validate(id) {
+    if (!signedIn || !elevated) return false;
+    if (id === contextId) return true;
+    if (id !== secondContextId || secondContextVisited) return false;
+    // Simulate a scope change between switching to this context and revisiting it.
+    secondContextVisited = true;
+    return true;
+  },
+};
+
 export default function NativeUiProbe() {
-  return <AuthScreen identity={identity} actions={actions} />;
+  return <AuthScreen identity={identity} actions={actions} authorization={authorization} />;
 }

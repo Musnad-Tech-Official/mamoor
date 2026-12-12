@@ -11,15 +11,21 @@ import {
   NATIVE_STORAGE_KEYS,
 } from './secure-storage';
 import { createSdkTransport } from './sdk-transport';
+import {
+  isContextId,
+  readAuthorizationContexts,
+  type AuthorizationTransport,
+} from './authorization';
 
 let makeActions:
   ((origin: string) => ReturnType<typeof createNativeAuthActions>) | undefined;
 let actionPort: ReturnType<typeof createNativeAuthActions> | undefined;
 let actionOrigin: string | undefined;
 
+let authorization: AuthorizationTransport | undefined;
+
 let controller: ReturnType<typeof createIdentityController> | null | undefined;
 
-/** Not connected to routes until eligibility and lifecycle integration are implemented. */
 export function getNativeIdentityController() {
   if (Platform.OS !== 'ios' && Platform.OS !== 'android') return null;
   if (controller !== undefined) return controller;
@@ -53,16 +59,47 @@ export function getNativeIdentityController() {
         flowType: 'pkce',
       },
     });
-    const transport = createSdkTransport(client.auth, async () => {
-      let failed = false;
-      for (const key of NATIVE_STORAGE_KEYS) {
-        try {
-          await storage.removeItem(key);
-        } catch {
-          failed = true;
+    const transport = createSdkTransport(
+      client.auth,
+      async () => {
+        let failed = false;
+        for (const key of NATIVE_STORAGE_KEYS) {
+          try {
+            await storage.removeItem(key);
+          } catch {
+            failed = true;
+          }
         }
-      }
-      if (failed) throw new Error('Secure storage cleanup unconfirmed');
+        if (failed) throw new Error('Secure storage cleanup unconfirmed');
+      },
+      async () => {
+        const { data, error } = await client.rpc('mamoor_account_eligible');
+        if (error) throw new Error('Authorization unavailable');
+        return data === true;
+      },
+    );
+    authorization = Object.freeze({
+      async contexts() {
+        const { data, error } = await client.rpc(
+          'mamoor_authorization_contexts',
+        );
+        if (error || !Array.isArray(data)) return null;
+        return readAuthorizationContexts(
+          data.map((row) => ({
+            id: row.grant_id,
+            role: row.role,
+            mosqueId: row.mosque_id,
+            halaqaId: row.halaqa_id,
+          })),
+        );
+      },
+      async validate(contextId: string) {
+        if (!isContextId(contextId)) return false;
+        const { data, error } = await client.rpc('mamoor_validate_context', {
+          context_id: contextId,
+        });
+        return !error && data === true;
+      },
     });
     controller = createIdentityController({
       ...transport,
@@ -106,4 +143,8 @@ export function getNativeAuthActions(origin: string) {
   } catch {
     return null;
   }
+}
+
+export function getNativeAuthorization(): AuthorizationTransport | null {
+  return getNativeIdentityController() ? (authorization ?? null) : null;
 }

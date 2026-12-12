@@ -4,6 +4,7 @@ import {
   createHttpBoundary,
   identityResponse,
   newSessionId,
+  privateResponse,
   sessionCookie,
 } from './http.mjs';
 
@@ -34,6 +35,7 @@ export function createSessionService({
   provider,
   accountActions,
   assurance,
+  authorization,
   now = Date.now,
 }) {
   const parse = createHttpBoundary(origin);
@@ -74,6 +76,9 @@ export function createSessionService({
       if (!verified(result)) {
         await revoke(candidate);
         return blocked();
+      }
+      if (authorization && !(await authorization.eligible(candidate))) {
+        return (await revoke(candidate)) ? signedOut() : blocked();
       }
       const current = time();
       const id = newSessionId();
@@ -122,6 +127,12 @@ export function createSessionService({
     const current = time();
     if (current >= Math.min(record.absoluteUntil, record.idleUntil))
       return retire({ ...record, session });
+    try {
+      if (authorization && !(await authorization.eligible(session)))
+        return retire({ ...record, session });
+    } catch {
+      return { next: { ...record, session, blocked: true }, reply: blocked() };
+    }
     const next = {
       ...record,
       session,
@@ -252,9 +263,44 @@ export function createSessionService({
             )
           : blocked();
       if (input.id === null) return signedOut();
-      return await store.transact(input.id, (record) => {
+      return await store.transact(input.id, async (record) => {
         if (input.action === 'restore') return restore(record);
         if (input.action.startsWith('mfa-')) return mfa(record, input);
+        if (
+          input.action === 'contexts' ||
+          input.action === 'validate-context'
+        ) {
+          if (!authorization) return { next: record, reply: blocked() };
+          const refreshed = await restore(record);
+          if (!refreshed.next || refreshed.next.blocked) return refreshed;
+          const session = refreshed.next.session;
+          try {
+            const result =
+              input.action === 'contexts'
+                ? {
+                    kind: 'contexts',
+                    contexts: await authorization.contexts(session),
+                  }
+                : {
+                    kind: 'context-validation',
+                    allowed: await authorization.validate(
+                      session,
+                      input.contextId,
+                    ),
+                  };
+            if (
+              time() >=
+              Math.min(refreshed.next.absoluteUntil, refreshed.next.idleUntil)
+            )
+              return retire(refreshed.next);
+            return {
+              next: refreshed.next,
+              reply: privateResponse(result, 200),
+            };
+          } catch {
+            return { next: refreshed.next, reply: blocked() };
+          }
+        }
         return record ? retire(record) : { next: null, reply: signedOut() };
       });
     } catch {

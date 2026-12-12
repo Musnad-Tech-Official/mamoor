@@ -5,7 +5,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const unavailable: IdentityResult = Object.freeze({ kind: 'unavailable' });
 
 /** Same-origin browser port. No access or refresh token is ever accepted. */
-function createWebRequest(origin: string, fetcher: typeof fetch) {
+export function createWebRequest(origin: string, fetcher: typeof fetch) {
   const configured = new URL(origin);
   if (configured.protocol !== 'https:' || configured.origin !== origin)
     throw new Error('Exact HTTPS origin required');
@@ -20,9 +20,12 @@ function createWebRequest(origin: string, fetcher: typeof fetch) {
       | 'recovery/consume'
       | 'mfa/status'
       | 'mfa/enroll'
-      | 'mfa/verify',
+      | 'mfa/verify'
+      | 'contexts'
+      | 'context/validate',
     body: Record<string, string> = {},
   ): Promise<Record<string, unknown> | null> {
+    const maxBytes = action === 'contexts' ? 262144 : 1024;
     const target = origin + '/auth/' + action;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 15000);
@@ -63,7 +66,7 @@ function createWebRequest(origin: string, fetcher: typeof fetch) {
           const part = await reader.read();
           if (part.done) break;
           size += part.value.byteLength;
-          if (++count > 1024 || size > 1024) return null;
+          if (++count > 1024 || size > maxBytes) return null;
           chunks.push(part.value);
         }
         complete = true;

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createClient } from '@supabase/supabase-js';
 import { createSessionService } from '../../../packages/auth-bff/src/session.mjs';
 import { createSupabaseProvider } from '../../../packages/auth-bff/src/supabase.mjs';
+import { runAuthorizationProof } from './mati-authorization.integration.mjs';
 
 const emit = (stage) => process.stdout.write(stage + '\n');
 for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace'])
@@ -23,7 +24,11 @@ async function main() {
       !api.hash &&
       ['127.0.0.1', 'localhost'].includes(db.hostname) &&
       db.protocol === 'postgresql:' &&
-      db.port === '54322',
+      db.port === '54322' &&
+      db.pathname === '/postgres' &&
+      db.username === 'postgres' &&
+      !db.search &&
+      !db.hash,
   );
   const adminKey = status.SECRET_KEY ?? status.SERVICE_ROLE_KEY;
   const userKey = status.PUBLISHABLE_KEY ?? status.ANON_KEY;
@@ -61,7 +66,15 @@ async function main() {
         )) ||
       (url.pathname === '/auth/v1/logout' &&
         method === 'POST' &&
-        url.searchParams.get('scope') === 'local');
+        url.searchParams.get('scope') === 'local') ||
+      (method === 'POST' &&
+        [
+          '/rest/v1/rpc/mamoor_account_eligible',
+          '/rest/v1/rpc/mamoor_authorization_contexts',
+          '/rest/v1/rpc/mamoor_validate_context',
+        ].includes(url.pathname) &&
+        !url.search &&
+        !url.hash);
     check(admin ? adminPath : userPath);
     return fetch(input, {
       ...init,
@@ -69,9 +82,10 @@ async function main() {
       signal: AbortSignal.timeout(15000),
     });
   };
-  const make = () =>
+  const make = (token) =>
     createClient(api.origin, userKey, {
       auth: options,
+      ...(token ? { accessToken: async () => token } : {}),
       global: { fetch: localFetch(false) },
     });
   const admin = createClient(api.origin, adminKey, {
@@ -209,6 +223,7 @@ async function main() {
   }
   check(success && clean);
   emit('MATI_BFF_REAL_AUTH_PASS');
+  await runAuthorizationProof({ admin, make, databaseUrl: status.DB_URL });
 }
 
 try {

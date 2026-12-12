@@ -8,6 +8,15 @@ appId: ${APP_ID}
     clearState: true
 
 # Arabic default and bilingual navigation
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: auth-heading
+            text: '^تسجيل الدخول$'
+          timeout: 60000
 - scrollUntilVisible:
     element:
       id: auth-heading
@@ -755,8 +764,20 @@ appId: ${APP_ID}
 
 # Resume without restarting the app
 - pressKey: Home
-- launchApp:
-    stopApp: false
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - openLink: 'mamoor-wp008-probe:///'
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - retry:
+          maxRetries: 1
+          commands:
+            - launchApp:
+                stopApp: false
 - scrollUntilVisible:
     element:
       id: auth-verified
@@ -777,6 +798,61 @@ appId: ${APP_ID}
     text: '^Verified identity does not grant access to mosque data\.$'
 - assertNotVisible:
     id: auth-setup-key
+
+# WP-008 context validation. Switch to a second context before it becomes stale.
+- scrollUntilVisible:
+    element:
+      id: auth-contexts
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: auth-contexts
+- scrollUntilVisible:
+    element:
+      id: authorization-select-11111111-1111-4111-8111-111111111001
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: authorization-select-11111111-1111-4111-8111-111111111001
+- assertVisible:
+    id: authorization-protected-context
+- tapOn:
+    id: authorization-switch
+- scrollUntilVisible:
+    element:
+      id: authorization-select-11111111-1111-4111-8111-111111111002
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: authorization-select-11111111-1111-4111-8111-111111111002
+- assertVisible:
+    id: authorization-protected-context
+    text: '.*11111111-1111-4111-8111-111111111002$'
+- tapOn:
+    id: authorization-switch
+- scrollUntilVisible:
+    element:
+      id: authorization-select-11111111-1111-4111-8111-111111111002
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: authorization-select-11111111-1111-4111-8111-111111111002
+- assertVisible:
+    id: authorization-denied
+- assertNotVisible:
+    id: authorization-protected-context
+- tapOn:
+    id: auth-contexts-back
+- scrollUntilVisible:
+    element:
+      id: auth-verified
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
 
 # Logout and signed-out resume
 - scrollUntilVisible:
@@ -823,8 +899,20 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: auth-verified
 - pressKey: Home
-- launchApp:
-    stopApp: false
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - openLink: 'mamoor-wp008-probe:///'
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - retry:
+          maxRetries: 1
+          commands:
+            - launchApp:
+                stopApp: false
 - scrollUntilVisible:
     element:
       id: auth-heading

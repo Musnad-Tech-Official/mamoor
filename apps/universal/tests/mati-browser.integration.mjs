@@ -18,6 +18,7 @@ import { createAccountActions } from '../../../packages/auth-bff/src/account-act
 import { createSessionService } from '../../../packages/auth-bff/src/session.mjs';
 import { createSupabaseProvider } from '../../../packages/auth-bff/src/supabase.mjs';
 import { createAssuranceService } from '../../../packages/auth-bff/src/assurance.mjs';
+import { createAuthorizationProvider } from '../../../packages/auth-bff/src/authorization.mjs';
 
 const emit = (stage) => process.stdout.write(stage + '\n');
 const check = (condition) => {
@@ -65,7 +66,11 @@ async function main() {
       !api.hash &&
       ['127.0.0.1', 'localhost'].includes(db.hostname) &&
       db.protocol === 'postgresql:' &&
-      db.port === '54322',
+      db.port === '54322' &&
+      db.pathname === '/postgres' &&
+      db.username === 'postgres' &&
+      !db.search &&
+      !db.hash,
   );
   const adminKey = status.SECRET_KEY ?? status.SERVICE_ROLE_KEY;
   const userKey = status.PUBLISHABLE_KEY ?? status.ANON_KEY;
@@ -114,7 +119,15 @@ async function main() {
       (path === '/auth/v1/.well-known/jwks.json' && method === 'GET') ||
       (path === '/auth/v1/factors' && method === 'POST') ||
       (/^\/auth\/v1\/factors\/[0-9a-f-]{36}\/(challenge|verify)$/i.test(path) &&
-        method === 'POST');
+        method === 'POST') ||
+      (method === 'POST' &&
+        [
+          '/rest/v1/rpc/mamoor_account_eligible',
+          '/rest/v1/rpc/mamoor_authorization_contexts',
+          '/rest/v1/rpc/mamoor_validate_context',
+        ].includes(path) &&
+        !url.search &&
+        !url.hash);
     if (!(admin ? adminPath : userPath)) {
       emit('MATI_ACCOUNT_UNEXPECTED_AUTH_ROUTE');
       throw new Error('Unexpected Auth route');
@@ -125,9 +138,10 @@ async function main() {
       signal: AbortSignal.timeout(15000),
     });
   };
-  const make = () =>
+  const make = (token) =>
     createClient(api.origin, userKey, {
       auth: opts,
+      ...(token ? { accessToken: async () => token } : {}),
       global: { fetch: localFetch(false) },
     });
   const admin = createClient(api.origin, adminKey, {
@@ -165,6 +179,31 @@ async function main() {
   let success = false;
   let clean = false;
   let userId;
+  const firstMosque = randomUUID();
+  const secondMosque = randomUUID();
+  let scopesPrepared = false;
+  const fixtureSql = (input) =>
+    execFileSync(
+      'psql',
+      [
+        '-XAtq',
+        '-v',
+        'ON_ERROR_STOP=1',
+        status.DB_URL,
+        '-v',
+        'owner=' + userId,
+        '-v',
+        'first=' + firstMosque,
+        '-v',
+        'second=' + secondMosque,
+      ],
+      {
+        input,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'ignore'],
+        timeout: 15000,
+      },
+    );
   const records = new Map();
   const provider = createSupabaseProvider(make);
   const store = {
@@ -186,6 +225,7 @@ async function main() {
     provider,
     accountActions: actions,
     assurance,
+    authorization: createAuthorizationProvider(make),
   });
   const type = {
     '.html': 'text/html; charset=utf-8',
@@ -207,6 +247,13 @@ async function main() {
     });
     check(!created.error && created.data.user?.email === email);
     userId = created.data.user.id;
+    fixtureSql(`BEGIN;
+      INSERT INTO mamoor_authz.accounts (user_id, kind, status) VALUES (:'owner', 'local', 'active');
+      INSERT INTO mamoor_authz.mosque_scopes VALUES (:'first', true), (:'second', true);
+      INSERT INTO mamoor_authz.role_grants (user_id, role, mosque_id)
+      VALUES (:'owner', 'mosque_admin', :'first'), (:'owner', 'mosque_admin', :'second');
+      COMMIT;`);
+    scopesPrepared = true;
     execFileSync(
       'openssl',
       [
@@ -480,6 +527,9 @@ async function main() {
     );
     check(records.size === 1 && counts() === '1,1');
     emit('MATI_BROWSER_HTTPS_COOKIE_PASS');
+    await click('Choose mosque and role');
+    await visible('No roles available');
+    await click('Back to sign in');
     await click('Multi-factor verification');
     await click('Check authentication factors');
     await click('Set up authenticator');
@@ -503,6 +553,35 @@ async function main() {
     emit('MATI_BROWSER_MFA_PASS');
     await click('Back to sign in');
     await visible('Identity verified');
+    await click('Choose mosque and role');
+    await click('Mosque administrator · Mosque ' + firstMosque);
+    await retry(() =>
+      evaluate(
+        'Boolean(document.querySelector("[data-testid=authorization-protected-context]"))',
+      ),
+    );
+    await click('Change mosque or role');
+    await click('Mosque administrator · Mosque ' + secondMosque);
+    await retry(() =>
+      evaluate(
+        'document.querySelector("[data-testid=authorization-protected-context]")?.textContent.includes(' +
+          JSON.stringify(secondMosque) +
+          ')',
+      ),
+    );
+    await click('Change mosque or role');
+    await visible(secondMosque);
+    fixtureSql(`UPDATE mamoor_authz.role_grants SET revoked_at = statement_timestamp()
+      WHERE user_id = :'owner' AND mosque_id = :'second';`);
+    await click('Mosque administrator · Mosque ' + secondMosque);
+    await visible('Access could not be verified');
+    check(
+      await evaluate(
+        '!document.querySelector("[data-testid=authorization-protected-context]")',
+      ),
+    );
+    await click('Back to sign in');
+    emit('MATI_BROWSER_AUTHORIZATION_CONTEXT_PASS');
     await click('Sign out');
     await visible('Sign in');
     const after = await cdp('Network.getCookies', { urls: [origin + '/'] });
@@ -531,6 +610,13 @@ async function main() {
       for (const record of records.values())
         check(await provider.revoke(record.session));
       records.clear();
+      if (scopesPrepared) {
+        fixtureSql(`BEGIN;
+          DELETE FROM mamoor_authz.role_grants WHERE user_id = :'owner';
+          DELETE FROM mamoor_authz.accounts WHERE user_id = :'owner';
+          DELETE FROM mamoor_authz.mosque_scopes WHERE mosque_id IN (:'first', :'second');
+          COMMIT;`);
+      }
       const users = await admin.auth.admin.listUsers({ page: 1, perPage: 20 });
       check(!users.error);
       const owned = users.data.users.find((user) => user.email === email);
