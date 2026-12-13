@@ -1,4 +1,13 @@
 // Disposable device UI fixture. Never attach this to an application release.
+import { useLocalSearchParams } from 'expo-router';
+import { useEffect, useState } from 'react';
+import {
+  createNativeAdminFixture,
+  fixturePlatform,
+  fixtureScoped,
+} from '../../tests/native-admin-fixture';
+import { AdminApp } from '../components/admin/AdminApp';
+import { useLocale } from '../providers/LocaleProvider';
 import { AuthScreen } from '../components/auth/AuthScreen';
 import { createIdentityController } from '../lib/auth/controller';
 import type { AuthScreenActions } from '../lib/auth/actions';
@@ -87,6 +96,41 @@ const authorization: AuthorizationTransport = {
   },
 };
 
+function NativeAdminProbe({ onSignOut }: { onSignOut: () => void }) {
+  const { setLocale } = useLocale();
+  const [fixture] = useState(createNativeAdminFixture);
+  const [context, setContext] = useState(fixturePlatform);
+  useEffect(() => {
+    setLocale('en');
+  }, [setLocale]);
+
+  return (
+    <AdminApp
+      context={context}
+      transport={fixture.transport}
+      onSwitch={() => {
+        if (fixture.canSwitchToScoped()) {
+          setContext((current) =>
+            current === fixturePlatform ? fixtureScoped : fixturePlatform,
+          );
+        }
+      }}
+      onSignOut={onSignOut}
+      onContextsChanged={() => undefined}
+    />
+  );
+}
+
 export default function NativeUiProbe() {
-  return <AuthScreen identity={identity} actions={actions} authorization={authorization} />;
+  const { adminFixture } = useLocalSearchParams<{ adminFixture?: string }>();
+  const [exitedAdmin, setExitedAdmin] = useState(false);
+  if (adminFixture === 'wp009' && !exitedAdmin)
+    return <NativeAdminProbe onSignOut={() => setExitedAdmin(true)} />;
+  return (
+    <AuthScreen
+      identity={identity}
+      actions={actions}
+      authorization={authorization}
+    />
+  );
 }
