@@ -7,10 +7,15 @@ on:
       - .github/workflows/mamoor-native-qualification.yml
       - apps/universal/src/lib/auth/**
       - apps/universal/src/components/auth/**
+      - apps/universal/src/components/admin/**
+      - apps/universal/src/lib/admin/**
+      - apps/universal/src/providers/**
       - apps/universal/tests/maestro/**
       - apps/universal/tests/native-ui-probe.tsx.txt
+      - apps/universal/tests/native-admin-fixture.ts
       - apps/universal/package.json
       - packages/config/**
+      - packages/ui/**
       - package.json
       - pnpm-lock.yaml
   pull_request:
@@ -19,10 +24,15 @@ on:
       - .github/workflows/mamoor-native-qualification.yml
       - apps/universal/src/lib/auth/**
       - apps/universal/src/components/auth/**
+      - apps/universal/src/components/admin/**
+      - apps/universal/src/lib/admin/**
+      - apps/universal/src/providers/**
       - apps/universal/tests/maestro/**
       - apps/universal/tests/native-ui-probe.tsx.txt
+      - apps/universal/tests/native-admin-fixture.ts
       - apps/universal/package.json
       - packages/config/**
+      - packages/ui/**
       - package.json
       - pnpm-lock.yaml
 
@@ -163,7 +173,9 @@ jobs:
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = b9e571523d66983d87551cabd5222060c303f634
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = ef6c70ef96c758424c4356e349f191b8b46a72de
+          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 00ddb97a84e60462b0671e3a2be63094a2768418
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -488,20 +500,36 @@ jobs:
           PY
           sha256sum "$report"
           echo ANDROID_MAESTRO_FLOW_PASS
+          admin_report="$RUNNER_TEMP/mamoor-android-admin-junit.xml"
+          timeout 420 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml
+          test -s "$admin_report"
+          python3 - "$admin_report" <<'ADMIN_JUNIT_PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter('testcase'))
+          assert len(cases) == 1
+          assert all(c.find(tag) is None for c in cases for tag in ('failure', 'error', 'skipped'))
+          assert all(int(suite.get(tag, '0')) == 0 for suite in root.iter('testsuite') for tag in ('failures', 'errors', 'skipped'))
+          ADMIN_JUNIT_PY
+          sha256sum "$admin_report"
+          echo ANDROID_ADMIN_MAESTRO_FLOW_PASS
       - name: Retain synthetic JUnit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mamoor-android-junit-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mamoor-android-junit.xml
+          path: |
+            ${{ runner.temp }}/mamoor-android-junit.xml
+            ${{ runner.temp }}/mamoor-android-admin-junit.xml
           retention-days: 7
           if-no-files-found: warn
       - name: Remove temporary JUnit file
         if: always()
         shell: bash
         run: |
-          rm -f -- "$RUNNER_TEMP/mamoor-android-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-android-junit.xml" "$RUNNER_TEMP/mamoor-android-admin-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-android-junit.xml"
+          test ! -e "$RUNNER_TEMP/mamoor-android-admin-junit.xml"
           echo ANDROID_JUNIT_TEMP_REMOVED
 
   ios:
@@ -553,7 +581,9 @@ jobs:
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = b9e571523d66983d87551cabd5222060c303f634
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = ef6c70ef96c758424c4356e349f191b8b46a72de
+          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 00ddb97a84e60462b0671e3a2be63094a2768418
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -609,6 +639,7 @@ jobs:
           maestro="$work/maestro/bin/maestro"
           test "$("$maestro" --version)" = 2.13.0
           "$maestro" check-syntax apps/universal/tests/maestro/auth-ui.yaml
+          "$maestro" check-syntax apps/universal/tests/maestro/admin-ui.yaml
           echo IOS_MAESTRO_PIN_VERIFIED
           python3 - "$bundle" <<'PY'
           import json,sys
@@ -616,6 +647,7 @@ jobs:
           p=Path('apps/universal/app.json')
           d=json.loads(p.read_text())
           d['expo']['ios']={**d['expo'].get('ios',{}),'bundleIdentifier':sys.argv[1]}
+          d['expo']['scheme'] = 'mamoor-wp008-probe'
           p.write_text(json.dumps(d))
           PY
           pnpm --filter @mamoor/universal exec expo prebuild --platform ios --no-install
@@ -743,18 +775,34 @@ jobs:
           print(f'IOS_MAESTRO_JUNIT_PASS cases={len(cases)}')
           PY
           echo IOS_MAESTRO_FLOW_PASS
+          admin_report="$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
+          MAESTRO_DRIVER_STARTUP_TIMEOUT=180000 gtimeout 480 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml
+          test -s "$admin_report"
+          python3 - "$admin_report" <<'ADMIN_JUNIT_PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter('testcase'))
+          assert len(cases) == 1
+          assert all(c.find(tag) is None for c in cases for tag in ('failure', 'error', 'skipped'))
+          assert all(int(suite.get(tag, '0')) == 0 for suite in root.iter('testsuite') for tag in ('failures', 'errors', 'skipped'))
+          ADMIN_JUNIT_PY
+          shasum -a 256 "$admin_report"
+          echo IOS_ADMIN_MAESTRO_FLOW_PASS
       - name: Retain synthetic JUnit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mamoor-ios-junit-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mamoor-ios-junit.xml
+          path: |
+            ${{ runner.temp }}/mamoor-ios-junit.xml
+            ${{ runner.temp }}/mamoor-ios-admin-junit.xml
           retention-days: 7
           if-no-files-found: warn
       - name: Remove temporary JUnit file
         if: always()
         shell: bash
         run: |
-          rm -f -- "$RUNNER_TEMP/mamoor-ios-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-ios-junit.xml" "$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-ios-junit.xml"
+          test ! -e "$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
           echo IOS_JUNIT_TEMP_REMOVED
