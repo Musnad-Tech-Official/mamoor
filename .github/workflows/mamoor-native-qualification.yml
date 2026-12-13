@@ -173,9 +173,9 @@ jobs:
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 6f67b4915cbca0668febf5a3c26a5bba09f6344e
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 7e2ec23925144ce364fdab1dbc7050013d8c933a
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 00ddb97a84e60462b0671e3a2be63094a2768418
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 7673abf14bbca4a6235d02ecbadf1da9cfbcfe86
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -515,7 +515,22 @@ jobs:
           sha256sum "$report"
           echo ANDROID_MAESTRO_FLOW_PASS
           admin_report="$RUNNER_TEMP/mamoor-android-admin-junit.xml"
-          timeout 420 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml
+          if timeout 420 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml; then
+            echo ANDROID_ADMIN_MAESTRO_EXIT_OK
+          else
+            status=$?
+            timeout 10 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-admin-diagnostic.xml >/dev/null 2>&1 || true
+            timeout 10 "$adb" -s "$serial" shell cat /sdcard/mamoor-admin-diagnostic.xml >"$work/admin-hierarchy.xml" || true
+            python3 - "$work/admin-hierarchy.xml" <<'ADMIN_LAYOUT_PY' || true
+          import sys, xml.etree.ElementTree as ET
+          for n in list(ET.parse(sys.argv[1]).getroot().iter('node'))[:120]:
+              values = [n.get(k, '')[:200] for k in ('resource-id', 'text', 'content-desc', 'bounds', 'enabled')]
+              if any(values[:3]): print('ADMIN_FIXTURE_LAYOUT', repr(values))
+          ADMIN_LAYOUT_PY
+            timeout 10 "$adb" -s "$serial" shell rm -f /sdcard/mamoor-admin-diagnostic.xml || true
+            timeout 10 "$adb" -s "$serial" exec-out screencap -p >"$RUNNER_TEMP/mamoor-android-admin-failure.png" || true
+            exit "$status"
+          fi
           test -s "$admin_report"
           python3 - "$admin_report" <<'ADMIN_JUNIT_PY'
           import sys, xml.etree.ElementTree as ET
@@ -535,6 +550,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mamoor-android-junit.xml
             ${{ runner.temp }}/mamoor-android-admin-junit.xml
+            ${{ runner.temp }}/mamoor-android-admin-failure.png
           retention-days: 7
           if-no-files-found: warn
       - name: Remove temporary JUnit file
@@ -544,6 +560,8 @@ jobs:
           rm -f -- "$RUNNER_TEMP/mamoor-android-junit.xml" "$RUNNER_TEMP/mamoor-android-admin-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-android-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-android-admin-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-android-admin-failure.png"
+          test ! -e "$RUNNER_TEMP/mamoor-android-admin-failure.png"
           echo ANDROID_JUNIT_TEMP_REMOVED
 
   ios:
@@ -595,9 +613,9 @@ jobs:
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 6f67b4915cbca0668febf5a3c26a5bba09f6344e
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 7e2ec23925144ce364fdab1dbc7050013d8c933a
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 00ddb97a84e60462b0671e3a2be63094a2768418
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 7673abf14bbca4a6235d02ecbadf1da9cfbcfe86
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -790,7 +808,13 @@ jobs:
           PY
           echo IOS_MAESTRO_FLOW_PASS
           admin_report="$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
-          MAESTRO_DRIVER_STARTUP_TIMEOUT=180000 gtimeout 480 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml
+          if MAESTRO_DRIVER_STARTUP_TIMEOUT=180000 gtimeout 480 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml; then
+            echo IOS_ADMIN_MAESTRO_EXIT_OK
+          else
+            status=$?
+            gtimeout 15 xcrun simctl io "$device" screenshot "$RUNNER_TEMP/mamoor-ios-admin-failure.png" || true
+            exit "$status"
+          fi
           test -s "$admin_report"
           python3 - "$admin_report" <<'ADMIN_JUNIT_PY'
           import sys, xml.etree.ElementTree as ET
@@ -810,6 +834,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mamoor-ios-junit.xml
             ${{ runner.temp }}/mamoor-ios-admin-junit.xml
+            ${{ runner.temp }}/mamoor-ios-admin-failure.png
           retention-days: 7
           if-no-files-found: warn
       - name: Remove temporary JUnit file
@@ -819,4 +844,6 @@ jobs:
           rm -f -- "$RUNNER_TEMP/mamoor-ios-junit.xml" "$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-ios-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-ios-admin-failure.png"
+          test ! -e "$RUNNER_TEMP/mamoor-ios-admin-failure.png"
           echo IOS_JUNIT_TEMP_REMOVED

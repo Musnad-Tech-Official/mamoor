@@ -8,7 +8,8 @@ appId: ${APP_ID}
     visible:
       id: auth-heading
     timeout: 60000
-- openLink: 'mamoor-wp008-probe:///?adminFixture=wp009'
+- tapOn:
+    id: fixture-open-admin
 - extendedWaitUntil:
     visible:
       text: '^Platform administration$'
