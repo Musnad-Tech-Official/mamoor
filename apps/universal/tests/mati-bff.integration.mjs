@@ -6,7 +6,9 @@ import { execFileSync } from 'node:child_process';
 import { createClient } from '@supabase/supabase-js';
 import { createSessionService } from '../../../packages/auth-bff/src/session.mjs';
 import { createSupabaseProvider } from '../../../packages/auth-bff/src/supabase.mjs';
+import { createAdminSessionService } from '../../../packages/auth-bff/src/admin/router.mjs';
 import { runAuthorizationProof } from './mati-authorization.integration.mjs';
+import { verifyFirstMosque } from './mati-mosque.integration.mjs';
 
 const emit = (stage) => process.stdout.write(stage + '\n');
 for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace'])
@@ -56,9 +58,24 @@ async function main() {
     check(url.origin === api.origin);
     const adminPath =
       url.pathname === '/auth/v1/admin/users' ||
-      /^\/auth\/v1\/admin\/users\/[0-9a-f-]{36}$/i.test(url.pathname);
+      /^\/auth\/v1\/admin\/users\/[0-9a-f-]{36}$/i.test(url.pathname) ||
+      (method === 'POST' &&
+        !url.search &&
+        [
+          '/auth/v1/invite',
+          '/rest/v1/rpc/mamoor_claim_invite',
+          '/rest/v1/rpc/mamoor_finish_invite',
+          '/rest/v1/rpc/mamoor_complete_invite',
+        ].includes(url.pathname));
     const userPath =
-      (url.pathname === '/auth/v1/user' && method === 'GET') ||
+      (url.pathname === '/auth/v1/user' && ['GET', 'PUT'].includes(method)) ||
+      (['/auth/v1/verify', '/auth/v1/factors'].includes(url.pathname) &&
+        method === 'POST') ||
+      (url.pathname === '/auth/v1/.well-known/jwks.json' && method === 'GET') ||
+      (/^\/auth\/v1\/factors\/[0-9a-f-]{36}\/(challenge|verify)$/i.test(
+        url.pathname,
+      ) &&
+        method === 'POST') ||
       (url.pathname === '/auth/v1/token' &&
         method === 'POST' &&
         ['password', 'refresh_token'].includes(
@@ -66,12 +83,13 @@ async function main() {
         )) ||
       (url.pathname === '/auth/v1/logout' &&
         method === 'POST' &&
-        url.searchParams.get('scope') === 'local') ||
+        ['local', 'global'].includes(url.searchParams.get('scope'))) ||
       (method === 'POST' &&
         [
           '/rest/v1/rpc/mamoor_account_eligible',
           '/rest/v1/rpc/mamoor_authorization_contexts',
           '/rest/v1/rpc/mamoor_validate_context',
+          '/rest/v1/rpc/mamoor_mosque_operation',
         ].includes(url.pathname) &&
         !url.search &&
         !url.hash);
@@ -224,6 +242,139 @@ async function main() {
   check(success && clean);
   emit('MATI_BFF_REAL_AUTH_PASS');
   await runAuthorizationProof({ admin, make, databaseUrl: status.DB_URL });
+
+  const platform = {
+    email: 'mati-first-platform-' + randomUUID() + '@example.com',
+    password,
+    contextId: randomUUID(),
+  };
+  const address = 'mati-first-admin-' + randomUUID() + '@example.com';
+  const sql = (input, variables = {}) =>
+    execFileSync(
+      'psql',
+      [
+        '-XAtq',
+        '-v',
+        'ON_ERROR_STOP=1',
+        status.DB_URL,
+        ...Object.entries(variables).flatMap(([key, value]) => [
+          '-v',
+          key + '=' + value,
+        ]),
+      ],
+      {
+        input,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'ignore'],
+        timeout: 15000,
+      },
+    ).trim();
+  const snapshot = (email) =>
+    JSON.parse(
+      sql(
+        `SELECT jsonb_build_object(
+       'mosques', (SELECT count(*) FROM mamoor_authz.mosques),
+       'locals', (SELECT count(*) FROM mamoor_authz.accounts WHERE kind = 'local'),
+       'grants', (SELECT count(*) FROM mamoor_authz.role_grants WHERE account_kind = 'local'),
+       'user', (SELECT id FROM auth.users WHERE email = :'address')
+     );`,
+        { address: email },
+      ),
+    );
+  let platformId;
+  check(counts() === '0,0');
+  try {
+    const created = await admin.auth.admin.createUser({
+      email: platform.email,
+      password,
+      email_confirm: true,
+    });
+    check(!created.error && created.data.user?.email === platform.email);
+    platformId = created.data.user.id;
+    sql(
+      `BEGIN;
+      INSERT INTO mamoor_authz.accounts (user_id, kind, status)
+        VALUES (:'platform', 'platform', 'active');
+      INSERT INTO mamoor_authz.role_grants (grant_id, user_id, role)
+        VALUES (:'context', :'platform', 'super_admin');
+      COMMIT;`,
+      { platform: platformId, context: platform.contextId },
+    );
+    const application = createAdminSessionService({
+      origin,
+      store,
+      makeClient: make,
+      makeAdminClient: () => admin,
+    });
+    const submit = (path, data, cookie) =>
+      application(
+        new Request(origin + path, {
+          method: 'POST',
+          headers: {
+            origin,
+            'content-type': 'application/json',
+            'x-mamoor-auth': '1',
+            ...(cookie ? { cookie } : {}),
+          },
+          body: JSON.stringify(data),
+        }),
+      );
+    await verifyFirstMosque({
+      send: submit,
+      origin,
+      platform,
+      snapshot,
+      address,
+    });
+  } finally {
+    for (const record of records.values())
+      check(await provider.revoke(record.session));
+    records.clear();
+    const listed = await admin.auth.admin.listUsers({ page: 1, perPage: 20 });
+    check(!listed.error);
+    const owner = listed.data.users.find(
+      (user) => user.email === platform.email,
+    );
+    const nominee = listed.data.users.find((user) => user.email === address);
+    if (owner) check(!platformId || owner.id === platformId);
+    if (owner)
+      sql(
+        `BEGIN;
+      CREATE TEMP TABLE owned_mosques ON COMMIT DROP AS
+        SELECT DISTINCT mosque_id FROM mamoor_authz.mosque_events WHERE actor_id = :'platform';
+      CREATE TEMP TABLE owned_grants ON COMMIT DROP AS
+        SELECT grant_id FROM mamoor_authz.role_grants
+        WHERE user_id IN (:'platform', :'nominee') OR mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.invite_activation_events WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.invite_delivery_events WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.mosque_requests WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.mosque_events WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.managed_invites WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.mosque_restore_decisions WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.role_grant_events WHERE grant_id IN (SELECT grant_id FROM owned_grants);
+      DELETE FROM mamoor_authz.role_grants WHERE grant_id IN (SELECT grant_id FROM owned_grants);
+      DELETE FROM mamoor_authz.mosques WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.mosque_scopes WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.accounts WHERE user_id IN (:'platform', :'nominee');
+      COMMIT;`,
+        {
+          platform: owner.id,
+          nominee: nominee?.id ?? '00000000-0000-0000-0000-000000000000',
+        },
+      );
+    for (const owned of [owner, nominee]) {
+      if (owned) check(!(await admin.auth.admin.deleteUser(owned.id)).error);
+    }
+    check(counts() === '0,0');
+    assert.deepEqual(snapshot(address), {
+      mosques: 0,
+      locals: 0,
+      grants: 0,
+      user: null,
+    });
+    emit('MATI_FIRST_MOSQUE_FIXTURE_CLEANUP_PASS');
+  }
+  emit('MATI_FIRST_MOSQUE_REAL_ONBOARDING_PASS');
 }
 
 try {

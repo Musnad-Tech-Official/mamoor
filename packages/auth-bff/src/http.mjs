@@ -147,6 +147,37 @@ export function createAdminHttpBoundary(expectedOrigin) {
   };
 }
 
+export function createNativeAdminHttpBoundary(expectedOrigin) {
+  const origin = checkedOrigin(expectedOrigin);
+  return async (request) => {
+    const url = new URL(request.url);
+    const token = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(
+      request.headers.get('authorization') ?? '',
+    )?.[1];
+    if (
+      url.origin !== origin ||
+      url.pathname !== '/admin/v1/native-operation' ||
+      url.search ||
+      url.hash ||
+      request.method !== 'POST' ||
+      !token ||
+      token.length > 8192 ||
+      request.headers.has('cookie') ||
+      request.headers.has('sec-fetch-site') ||
+      request.headers.has('content-encoding') ||
+      (request.headers.has('origin') &&
+        request.headers.get('origin') !== origin) ||
+      !/^application\/json(?:;\s*charset=utf-8)?$/i.test(
+        request.headers.get('content-type') ?? '',
+      )
+    )
+      throw new Error('Request rejected');
+    const input = parseAdminRequest(await readBoundedJson(request));
+    if (!input) throw new Error('Invalid administration request');
+    return { session: { access_token: token }, input };
+  };
+}
+
 export function createHttpBoundary(expectedOrigin) {
   const origin = checkedOrigin(expectedOrigin);
   return async function parse(request) {

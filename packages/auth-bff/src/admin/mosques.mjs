@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const read = new Set(['mosque.list', 'mosque.get', 'mosque.settings']);
-const commands = new Set([
+export const mosqueOperationNames = Object.freeze([
   ...read,
   'mosque.create',
   'mosque.edit',
@@ -13,6 +13,7 @@ const commands = new Set([
   'mosque.assignAdmin',
   'mosque.transition',
 ]);
+const commands = new Set(mosqueOperationNames);
 const states = new Set(['pending', 'active', 'suspended', 'archived']);
 const error = (code) => ({ kind: 'error', code });
 

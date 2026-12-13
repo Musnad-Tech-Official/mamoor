@@ -7,23 +7,44 @@ export function createWebAdminTransport(
   origin: string,
   fetcher: typeof fetch,
 ): AdminTransport {
+  return createAdminTransport(origin, fetcher);
+}
+
+export function createNativeAdminTransport(
+  origin: string,
+  fetcher: typeof fetch,
+  accessToken: () => Promise<string | null>,
+): AdminTransport {
+  return createAdminTransport(origin, fetcher, accessToken);
+}
+
+function createAdminTransport(
+  origin: string,
+  fetcher: typeof fetch,
+  accessToken?: () => Promise<string | null>,
+): AdminTransport {
   const url = new URL(origin);
   if (url.protocol !== 'https:' || url.origin !== origin)
     throw new Error('Exact HTTPS origin required');
-  const target = origin + '/admin/v1/operation';
+  const target =
+    origin +
+    (accessToken ? '/admin/v1/native-operation' : '/admin/v1/operation');
 
   return async (request) => {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 15000);
     try {
+      const token = await accessToken?.();
+      if (accessToken && !token) return { kind: 'error', code: 'unauthorized' };
       const response = await fetcher(target, {
         method: 'POST',
-        credentials: 'same-origin',
+        credentials: accessToken ? 'omit' : 'same-origin',
         redirect: 'error',
         cache: 'no-store',
         headers: {
           'content-type': 'application/json',
           'x-mamoor-auth': '1',
+          ...(token ? { authorization: 'Bearer ' + token } : {}),
         },
         body: JSON.stringify(request),
         signal: abort.signal,
@@ -38,11 +59,23 @@ export function createWebAdminTransport(
           .get('cache-control')
           ?.split(',')
           .some((directive) => directive.trim().toLowerCase() === 'no-store') ||
-        !response.body
+        (!response.body && !accessToken)
       )
         return { kind: 'error', code: 'unconfirmed' };
 
-      const reader = response.body.getReader();
+      if (accessToken && !response.body) {
+        // React Native fetch may expose text but no WHATWG readable stream.
+        const text = await response.text();
+        if (text.length > maxResponseBytes)
+          return { kind: 'error', code: 'unconfirmed' };
+        const result = readAdminResult(JSON.parse(text));
+        return result && (result.kind === 'ok') === response.ok
+          ? result
+          : { kind: 'error', code: 'unconfirmed' };
+      }
+
+      const reader = response.body?.getReader();
+      if (!reader) return { kind: 'error', code: 'unconfirmed' };
       const decoder = new TextDecoder('utf-8', { fatal: true });
       let text = '';
       let size = 0;
@@ -73,4 +106,55 @@ export function createWebAdminTransport(
     }
     return { kind: 'error', code: 'unconfirmed' };
   };
+}
+
+export async function activateNativeInvitation(
+  origin: string,
+  tokenHash: string,
+  password: string,
+  fetcher: typeof fetch,
+): Promise<boolean> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 15000);
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'https:' || url.origin !== origin) return false;
+    const target = origin + '/auth/activation/consume';
+    const response = await fetcher(target, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      headers: {
+        origin,
+        'content-type': 'application/json',
+        'x-mamoor-auth': '1',
+      },
+      body: JSON.stringify({ tokenHash, password }),
+      signal: abort.signal,
+    });
+    if (
+      !response.ok ||
+      response.redirected ||
+      response.url !== target ||
+      !/^application\/json(?:;\s*charset=utf-8)?$/i.test(
+        response.headers.get('content-type') ?? '',
+      ) ||
+      !response.headers
+        .get('cache-control')
+        ?.split(',')
+        .some((x) => x.trim().toLowerCase() === 'no-store')
+    )
+      return false;
+    const text = await response.text();
+    if (text.length > 1024) return false;
+    const result = JSON.parse(text);
+    return (
+      result?.kind === 'password-updated' && Object.keys(result).length === 1
+    );
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }

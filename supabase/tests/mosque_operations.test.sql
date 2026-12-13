@@ -157,3 +157,4 @@ SELECT pg_temp.check_that(EXISTS (SELECT FROM mamoor_authz.accounts WHERE user_i
  AND NOT EXISTS (SELECT FROM mamoor_authz.role_grants WHERE user_id = :'new_user'),'activation grants no product role');
 SELECT pg_temp.check_that((SELECT count(*) FROM mamoor_authz.invite_activation_events WHERE request_id = :'invite_key')=1,'one activation event');
 ROLLBACK;
+SELECT 'MOSQUE_OPERATIONS_PASS';

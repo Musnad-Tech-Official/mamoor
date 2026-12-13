@@ -12,6 +12,10 @@ import {
 } from './secure-storage';
 import { createSdkTransport } from './sdk-transport';
 import {
+  activateNativeInvitation,
+  createNativeAdminTransport,
+} from '../admin/transport';
+import {
   isContextId,
   readAuthorizationContexts,
   type AuthorizationTransport,
@@ -78,7 +82,32 @@ export function getNativeIdentityController() {
         return data === true;
       },
     );
+    const origin = process.env.EXPO_PUBLIC_MAMOOR_CALLBACK_ORIGIN;
+    const adminOrigin = (() => {
+      try {
+        const candidate = origin ? new URL(origin) : null;
+        return candidate?.protocol === 'https:' && candidate.origin === origin
+          ? origin
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    const admin = adminOrigin
+      ? createNativeAdminTransport(adminOrigin, fetch, async () => {
+          const identity = controller?.state();
+          if (identity?.kind !== 'identity-verified') return null;
+          const result = await client.auth.getSession();
+          const session = result.data.session;
+          return !result.error &&
+            session?.user.id === identity.userId &&
+            controller?.state() === identity
+            ? session.access_token
+            : null;
+        })
+      : undefined;
     authorization = Object.freeze({
+      admin,
       async contexts() {
         const { data, error } = await client.rpc(
           'mamoor_authorization_contexts',
@@ -124,6 +153,8 @@ export function getNativeIdentityController() {
             },
           }).auth,
         origin,
+        consumeInvite: (tokenHash, password) =>
+          activateNativeInvitation(origin, tokenHash, password, fetch),
         state: () => controller?.state() ?? { kind: 'blocked' },
       });
   } catch {

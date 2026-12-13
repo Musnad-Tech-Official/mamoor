@@ -1,5 +1,15 @@
 import { privateResponse } from '../http.mjs';
+import { createAccountActions } from '../account-actions.mjs';
+import { createAssuranceService } from '../assurance.mjs';
+import { createAuthorizationProvider } from '../authorization.mjs';
+import { createSessionService } from '../session.mjs';
+import { createSupabaseProvider } from '../supabase.mjs';
 import { adminStatus, parseAdminRequest } from './contracts.mjs';
+import {
+  createInviteProvisioner,
+  createMosqueOperations,
+  mosqueOperationNames,
+} from './mosques.mjs';
 
 function failure(code) {
   return privateResponse({ kind: 'error', code }, adminStatus[code]);
@@ -37,4 +47,38 @@ export function createAdminRouter(operations) {
       return failure('unconfirmed');
     }
   };
+}
+
+/**
+ * Normal protected application composition. The two factories are supplied by
+ * the server: caller-token and privileged clients never share credentials.
+ */
+export function createAdminSessionService({
+  origin,
+  store,
+  makeClient,
+  makeAdminClient,
+  operations = {},
+}) {
+  const invite = createInviteProvisioner(makeAdminClient);
+  const mosque = createMosqueOperations({
+    makeClient,
+    provisionInvite: invite.provisionInvite,
+  });
+  const handlers = Object.fromEntries(
+    mosqueOperationNames.map((name) => [name, mosque]),
+  );
+  return createSessionService({
+    origin,
+    store,
+    provider: createSupabaseProvider(makeClient),
+    assurance: createAssuranceService(makeClient),
+    authorization: createAuthorizationProvider(makeClient),
+    accountActions: createAccountActions({
+      origin,
+      makeClient,
+      completeInvite: invite.completeInvite,
+    }),
+    admin: createAdminRouter({ ...operations, ...handlers }),
+  });
 }

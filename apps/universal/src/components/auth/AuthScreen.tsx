@@ -1,6 +1,12 @@
 import { APP_NAME, APP_NAME_AR } from '@mamoor/config';
 import { control, fontFamily, radii, spacing, typeScale } from '@mamoor/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   AppState,
   Platform,
@@ -19,7 +25,11 @@ import type {
 } from '../../lib/auth/controller';
 import { createIdentityLifecycle } from '../../lib/auth/lifecycle';
 import type { AuthCallback } from '../../lib/auth/callback';
-import type { AuthorizationTransport } from '../../lib/auth/authorization';
+import type {
+  AuthorizationContext,
+  AuthorizationTransport,
+} from '../../lib/auth/authorization';
+import type { AdminTransport } from '../../lib/admin/contracts';
 import { AuthorizationContexts } from './AuthorizationContexts';
 import type {
   AuthScreenActions,
@@ -108,11 +118,18 @@ export function AuthScreen({
   actions,
   initialCallback,
   authorization,
+  renderAdmin,
 }: {
   identity: Identity;
   actions?: AuthScreenActions;
   initialCallback?: AuthCallback | null;
   authorization?: AuthorizationTransport;
+  renderAdmin?: (props: {
+    context: AuthorizationContext;
+    transport: AdminTransport;
+    onSwitch: () => void;
+    onSignOut: () => void;
+  }) => ReactNode;
 }) {
   const { colors } = useTheme();
   const fontStatus = useFontStatus();
@@ -120,6 +137,9 @@ export function AuthScreen({
   const compactAndroid = Platform.OS === 'android' && height < 700;
   const [language, setLanguage] = useState<'ar' | 'en'>('ar');
   const [state, setState] = useState<IdentityState>({ kind: 'blocked' });
+  const [adminContext, setAdminContext] = useState<AuthorizationContext | null>(
+    null,
+  );
   const [mode, setMode] = useState<Mode>(
     initialCallback?.purpose === 'invite'
       ? 'activate'
@@ -154,6 +174,7 @@ export function AuthScreen({
     setEnrollment(null);
     setFactorId('');
     setMessage(null);
+    setAdminContext(null);
   }, []);
 
   const retire = useCallback(() => {
@@ -194,6 +215,29 @@ export function AuthScreen({
       life.current = null;
     };
   }, [identity, invalidate, retire]);
+
+  useEffect(() => {
+    if (!adminContext || !authorization) return;
+    let current = true;
+    let checking = false;
+    const timer = setInterval(() => {
+      if (checking) return;
+      checking = true;
+      void authorization
+        .validate(adminContext.id)
+        .catch(() => false)
+        .then((allowed) => {
+          if (current && !allowed) setAdminContext(null);
+        })
+        .finally(() => {
+          checking = false;
+        });
+    }, 30000);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [adminContext, authorization]);
 
   function navigate(next: Mode) {
     invalidate();
@@ -401,6 +445,30 @@ export function AuthScreen({
   const form = state.kind === 'signed-out' || (verified && mode === 'mfa');
   const selectingContext = verified && mode === 'contexts' && authorization;
 
+  if (selectingContext && adminContext && authorization.admin && renderAdmin) {
+    const selected = adminContext;
+    const dispatch = authorization.admin;
+    return renderAdmin({
+      context: selected,
+      onSwitch: () => setAdminContext(null),
+      onSignOut: logout,
+      transport: async (request) => {
+        const result = await dispatch(request);
+        if (
+          result.kind === 'error' &&
+          (result.code === 'unauthorized' ||
+            (result.code === 'forbidden' &&
+              !(await authorization.validate(selected.id).catch(() => false))))
+        ) {
+          setAdminContext((current) =>
+            current?.id === selected.id ? null : current,
+          );
+        }
+        return result;
+      },
+    });
+  }
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <ScrollView
@@ -489,6 +557,11 @@ export function AuthScreen({
               <AuthorizationContexts
                 language={language}
                 transport={authorization}
+                onSelection={
+                  authorization.admin && renderAdmin
+                    ? setAdminContext
+                    : undefined
+                }
               />
               {action('auth-contexts-back', text.back, () => navigate('login'))}
             </>

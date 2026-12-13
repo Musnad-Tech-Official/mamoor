@@ -58,6 +58,7 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
       '20261212071000_scoped_authorization.sql',
       '20261212072000_authorization_rls.sql',
       '20261212073000_authorization_sessions.sql',
+      '20261212151919_mosque_operations.sql',
     ])
       sql(['-f', 'supabase/migrations/' + file]);
     sql(['-c', "NOTIFY pgrst, 'reload schema'"]);
@@ -102,6 +103,7 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
       ['authorization_foundation', 'AUTHORIZATION_FOUNDATION_PASS'],
       ['scoped_authorization', 'SCOPED_AUTHORIZATION_PASS'],
       ['authorization_rls', 'AUTHORIZATION_RLS_PASS'],
+      ['mosque_operations', 'MOSQUE_OPERATIONS_PASS'],
     ]) {
       const log = sql([
         ...fixture,

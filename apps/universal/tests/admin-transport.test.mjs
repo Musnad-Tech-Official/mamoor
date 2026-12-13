@@ -1,7 +1,11 @@
 /* global Response:readonly */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createWebAdminTransport } from '../src/lib/admin/transport.ts';
+import {
+  activateNativeInvitation,
+  createNativeAdminTransport,
+  createWebAdminTransport,
+} from '../src/lib/admin/transport.ts';
 
 const origin = 'https://mamoor.test';
 const target = origin + '/admin/v1/operation';
@@ -61,4 +65,61 @@ test('only accepts well-formed status and same-origin private response pairs', a
       code: 'unconfirmed',
     });
   }
+});
+
+test('native administration uses an ephemeral SDK token and no cookie credentials', async () => {
+  let token = 'current.native.session';
+  const endpoint = origin + '/admin/v1/native-operation';
+  const send = createNativeAdminTransport(
+    origin,
+    async (url, options) => {
+      assert.equal(url, endpoint);
+      assert.equal(options.credentials, 'omit');
+      assert.equal(
+        options.headers.authorization,
+        'Bearer current.native.session',
+      );
+      return reply({ kind: 'ok', data: {} }, { url: endpoint });
+    },
+    async () => token,
+  );
+  assert.deepEqual(await send(request), { kind: 'ok', data: {} });
+  token = null;
+  assert.deepEqual(await send(request), {
+    kind: 'error',
+    code: 'unauthorized',
+  });
+});
+
+test('native invitation delegates secure proof only to the configured activation endpoint', async () => {
+  const endpoint = origin + '/auth/activation/consume';
+  const tokenHash = 'x'.repeat(64);
+  const password = 'test-password';
+  const fetcher = async (url, options) => {
+    assert.equal(url, endpoint);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.origin, origin);
+    assert.deepEqual(JSON.parse(options.body), { tokenHash, password });
+    return reply({ kind: 'password-updated' }, { url: endpoint });
+  };
+  assert.equal(
+    await activateNativeInvitation(origin, tokenHash, password, fetcher),
+    true,
+  );
+  assert.equal(
+    await activateNativeInvitation(
+      'http://mamoor.test',
+      tokenHash,
+      password,
+      fetcher,
+    ),
+    false,
+  );
+  const wrongTarget = async () =>
+    reply({ kind: 'password-updated' }, { url: 'https://other.test' });
+  assert.equal(
+    await activateNativeInvitation(origin, tokenHash, password, wrongTarget),
+    false,
+  );
 });
