@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFontStatus } from '../providers/FontProvider';
 import { useTheme } from '../providers/ThemeProvider';
 import { AuthScreen } from '../components/auth/AuthScreen';
+import { AdminApp } from '../components/admin/AdminApp';
 import { getAppSession } from '../lib/auth/app-session';
 
 const DevelopmentGallery =
@@ -32,7 +33,11 @@ function ApplicationEntry() {
   useEffect(() => {
     setSession(getAppSession());
   }, []);
-  return session ? <AuthScreen {...session} /> : <FoundationScreen />;
+  return session ? (
+    <AuthScreen {...session} renderAdmin={(props) => <AdminApp {...props} />} />
+  ) : (
+    <FoundationScreen />
+  );
 }
 
 function FoundationScreen() {

@@ -295,12 +295,7 @@ export function createMosqueClient(
 
 export type MosqueClient = ReturnType<typeof createMosqueClient>;
 
-export function newMosqueRequestId(): string {
-  // Expo SDK 57 installs a native UUID v4 function on Android and iOS.
-  const id = globalThis.crypto?.randomUUID?.() ?? globalThis.expo?.uuidv4?.();
-  if (!isContextId(id)) throw new Error('UUID unavailable');
-  return id.toLowerCase();
-}
+export { newAdminRequestId as newMosqueRequestId } from './contracts';
 
 export function isInviteEmail(value: unknown): value is string {
   return (

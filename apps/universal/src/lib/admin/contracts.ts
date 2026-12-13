@@ -1,3 +1,5 @@
+import { isContextId } from '../auth/authorization';
+
 export const adminFailures = [
   'invalid',
   'unauthorized',
@@ -19,6 +21,13 @@ export type AdminResult =
   { kind: 'ok'; data: unknown } | { kind: 'error'; code: AdminFailure };
 
 export type AdminTransport = (request: AdminRequest) => Promise<AdminResult>;
+
+export function newAdminRequestId(): string {
+  // Expo SDK 57 provides the native UUID function on Android and iOS.
+  const id = globalThis.crypto?.randomUUID?.() ?? globalThis.expo?.uuidv4?.();
+  if (!isContextId(id)) throw new Error('UUID unavailable');
+  return id.toLowerCase();
+}
 
 export function readAdminResult(value: unknown): AdminResult | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;

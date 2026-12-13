@@ -37,6 +37,7 @@ import type {
   MfaEnrollment,
 } from '../../lib/auth/actions';
 import { useFontStatus } from '../../providers/FontProvider';
+import { useLocale } from '../../providers/LocaleProvider';
 import { useTheme } from '../../providers/ThemeProvider';
 
 type Identity = ReturnType<typeof createIdentityController>;
@@ -129,13 +130,14 @@ export function AuthScreen({
     transport: AdminTransport;
     onSwitch: () => void;
     onSignOut: () => void;
+    onContextsChanged: () => void;
   }) => ReactNode;
 }) {
   const { colors } = useTheme();
   const fontStatus = useFontStatus();
   const { height } = useWindowDimensions();
   const compactAndroid = Platform.OS === 'android' && height < 700;
-  const [language, setLanguage] = useState<'ar' | 'en'>('ar');
+  const { locale: language, setLocale: setLanguage } = useLocale();
   const [state, setState] = useState<IdentityState>({ kind: 'blocked' });
   const [adminContext, setAdminContext] = useState<AuthorizationContext | null>(
     null,
@@ -448,10 +450,17 @@ export function AuthScreen({
   if (selectingContext && adminContext && authorization.admin && renderAdmin) {
     const selected = adminContext;
     const dispatch = authorization.admin;
+    const clear = () =>
+      setAdminContext((current) => (current === selected ? null : current));
+    const recheck = async () => {
+      if (!(await authorization.validate(selected.id).catch(() => false)))
+        clear();
+    };
     return renderAdmin({
       context: selected,
-      onSwitch: () => setAdminContext(null),
+      onSwitch: clear,
       onSignOut: logout,
+      onContextsChanged: () => void recheck(),
       transport: async (request) => {
         const result = await dispatch(request);
         if (
@@ -460,9 +469,7 @@ export function AuthScreen({
             (result.code === 'forbidden' &&
               !(await authorization.validate(selected.id).catch(() => false))))
         ) {
-          setAdminContext((current) =>
-            current?.id === selected.id ? null : current,
-          );
+          clear();
         }
         return result;
       },

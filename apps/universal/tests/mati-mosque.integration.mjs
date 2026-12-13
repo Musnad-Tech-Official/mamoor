@@ -49,6 +49,7 @@ export async function verifyFirstMosque({
   platform,
   snapshot,
   address,
+  native,
 }) {
   const password = randomBytes(32).toString('base64url') + 'aA1!';
   const reason = 'Synthetic first mosque';
@@ -198,6 +199,12 @@ export async function verifyFirstMosque({
     { cookie: mosqueAdmin },
   );
   assert.equal(allowed.kind, 'ok');
+  const nativeRequest = request('mosque.get', { mosqueId }, contexts[0].id);
+  const nativeSession = native(mosqueAdmin);
+  const nativeAllowed = await nativeSession(nativeRequest);
+  assert.equal(nativeAllowed.status, 200);
+  assert.deepEqual(await nativeAllowed.json(), allowed);
   await body('/auth/sign-out', {}, { cookie: mosqueAdmin });
+  assert.equal((await nativeSession(nativeRequest)).status, 401);
   await body('/auth/sign-out', {}, { cookie: platformCookie });
 }

@@ -319,12 +319,28 @@ async function main() {
           body: JSON.stringify(data),
         }),
       );
+    const native = (cookie) => {
+      const token = records.get(cookie.split('=')[1])?.session.access_token;
+      check(typeof token === 'string');
+      return (input) =>
+        application(
+          new Request(origin + '/admin/v1/native-operation', {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + token,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify(input),
+          }),
+        );
+    };
     await verifyFirstMosque({
       send: submit,
       origin,
       platform,
       snapshot,
       address,
+      native,
     });
   } finally {
     for (const record of records.values())
