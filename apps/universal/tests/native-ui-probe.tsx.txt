@@ -1,5 +1,6 @@
 // Disposable device UI fixture. Never attach this to an application release.
 import { useLocalSearchParams } from 'expo-router';
+import { parse, useLinkingURL } from 'expo-linking';
 import { useEffect, useState } from 'react';
 import {
   createNativeAdminFixture,
@@ -123,8 +124,13 @@ function NativeAdminProbe({ onSignOut }: { onSignOut: () => void }) {
 
 export default function NativeUiProbe() {
   const { adminFixture } = useLocalSearchParams<{ adminFixture?: string }>();
+  // iOS can deliver a same-route deep link without updating local route params.
+  // Observe the native URL as well, restricted to this disposable fixture link.
+  const nativeUrl = useLinkingURL();
+  const linkedAdminFixture = nativeUrl === 'mamoor-wp008-probe:///?adminFixture=wp009' &&
+    parse(nativeUrl).queryParams?.adminFixture === 'wp009';
   const [exitedAdmin, setExitedAdmin] = useState(false);
-  if (adminFixture === 'wp009' && !exitedAdmin)
+  if ((adminFixture === 'wp009' || linkedAdminFixture) && !exitedAdmin)
     return <NativeAdminProbe onSignOut={() => setExitedAdmin(true)} />;
   return (
     <AuthScreen

@@ -173,7 +173,7 @@ jobs:
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = ef6c70ef96c758424c4356e349f191b8b46a72de
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 6f67b4915cbca0668febf5a3c26a5bba09f6344e
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 00ddb97a84e60462b0671e3a2be63094a2768418
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -221,10 +221,24 @@ jobs:
           pnpm run typecheck
           pnpm --filter @mamoor/universal exec expo prebuild --platform android --no-install
           java -version
-          if ! (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight.log" 2>&1; then
-            cat "$work/gradle-preflight.log"
-            exit 1
-          fi
+          gradle_preflight_ok=0
+          for attempt in 1 2 3; do
+            if (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight-$attempt.log" 2>&1; then
+              gradle_preflight_ok=1
+              break
+            fi
+            if (( attempt == 3 )) || ! grep -Eq 'HTTP[^[:cntrl:]]*429|status code 429|429 Too Many Requests' "$work/gradle-preflight-$attempt.log"; then
+              for prior in $(seq 1 "$(( attempt - 1 ))"); do
+                grep -E 'HTTP[^[:cntrl:]]*429|status code 429|429 Too Many Requests' "$work/gradle-preflight-$prior.log" | head -n 3 || true
+              done
+              cat "$work/gradle-preflight-$attempt.log"
+              exit 1
+            fi
+            grep -E 'HTTP[^[:cntrl:]]*429|status code 429|429 Too Many Requests' "$work/gradle-preflight-$attempt.log" | head -n 3 || true
+            echo "ANDROID_GRADLE_PREFLIGHT_HTTP_429_RETRY attempt=$attempt"
+            sleep $(( attempt * 10 ))
+          done
+          test "$gradle_preflight_ok" = 1
           echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
           (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --stacktrace)
           apk=apps/universal/android/app/build/outputs/apk/release/app-release.apk
@@ -581,7 +595,7 @@ jobs:
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = ef6c70ef96c758424c4356e349f191b8b46a72de
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 6f67b4915cbca0668febf5a3c26a5bba09f6344e
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 00ddb97a84e60462b0671e3a2be63094a2768418
           test ! -e apps/universal/ios
