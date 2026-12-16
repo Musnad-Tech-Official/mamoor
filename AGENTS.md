@@ -1,6 +1,6 @@
 # Mamoor — agent instructions
 
-These repository instructions implement the ACES V4 workflow under MIG-004, effective only when the canonical FRAMEWORK_STATE is ACTIVE and the project migration is verified and accepted. Until then, do not execute product work under mixed or draft rules; separately authorized transition work uses scoped readiness and verification. They do not grant execution authority or supersede higher-priority security or platform rules.
+These repository instructions implement the ACES V5 workflow under MAMOOR-MIG-005, effective only when the canonical FRAMEWORK_STATE is ACTIVE and the project migration is verified and accepted. Until then, do not execute product work under mixed or draft rules; separately authorized transition work uses scoped readiness and verification. They do not grant execution authority or supersede higher-priority security or platform rules.
 
 ## Authority and sources
 
@@ -31,7 +31,7 @@ The project is already registered in ACES. Preserve approved baselines and histo
 - Perform self-review and required independent review. Provide commit and pull request evidence, residual risks, scope audit, and recovery information. G4 is distinct from merge authority; apply explicit prospective conditional acceptance and squash-merge authority only to its exact approved scope after all required checks and review. G5 and explicit deployment authorization are distinct; G6 verifies production.
 - Stop at the authorized delivery boundary. Persist factual results continuously, record acceptance separately under valid authority, report in the project conversation, and reconcile authoritative records. Continue eligible tasks within the authorized batch; do not automatically start the next batch.
 
-## V4 operational controls
+## V5 operational controls
 
 ### Adaptive model routing
 
@@ -45,3 +45,7 @@ The project is already registered in ACES. Preserve approved baselines and histo
 - Apply scoped owner-approved operational customizations and risk-based review. R1 self-review and R2 automated checks do not constitute independent review; where R3/R4 or critical assurance is required, obtain actual independent review or a valid bounded exception where permitted. Preserve owner-controlled policies and all mandatory tests; do not bypass prior execution restrictions.
 - Cloud-only, zero-cost development: qualify actual required trigger, execution, evidence retrieval, diagnosis, rerun and cleanup; verify applicable free eligibility and safeguards before chargeable operations. Stop unknown-cost or exhausted operations. GitHub Actions is primary; supplementary native runners require qualification. Do not reactivate retired hosted MATI infrastructure.
 - Preserve previous acceptance, exact evidence and project baselines. Revalidate only impacted capabilities and tests. Report failed and NOT_RUN checks separately; do not substitute exports, mocks or structural checks for required actual runtime proof.
+
+## V5 continuity and efficiency
+
+Apply ACES-OVR-001 within current scoped authority. Keep one logical objective for the active batch and reconcile retained work, contributors, pending edits and evidence before resumption or goal replacement. Do not prepare or execute another batch before formal closure. Use progressive context loading, deterministic tools and the least resource-intensive suitable model and reasoning effort within the owner-approved ceiling. For EXEC-BATCH-009, use GPT-6 Astra and lower only. Preserve the eight approved contracts, 21 TAC, APR-082/083 and DEC-225/226. Reuse valid evidence and approved decisions without redundant planning, tests or routine approvals. Preserve every mandatory test and binding risk-based assurance obligation. Record actual review limitations and verify migration before declaring adoption complete. Historical V4/MIG-004 and earlier baselines remain preserved in repository history and canonical records.
