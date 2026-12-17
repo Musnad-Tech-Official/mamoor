@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
+import { verifyTask046Concurrency } from '../../../supabase/tests/task046-concurrency.mjs';
 
 const marker = (name) => process.stdout.write(name + '\n');
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
@@ -59,6 +60,7 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
       '20261212072000_authorization_rls.sql',
       '20261212073000_authorization_sessions.sql',
       '20261212151919_mosque_operations.sql',
+      '20261213100000_task046_accounts_staff.sql',
     ])
       sql(['-f', 'supabase/migrations/' + file]);
     sql(['-c', "NOTIFY pgrst, 'reload schema'"]);
@@ -104,6 +106,7 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
       ['scoped_authorization', 'SCOPED_AUTHORIZATION_PASS'],
       ['authorization_rls', 'AUTHORIZATION_RLS_PASS'],
       ['mosque_operations', 'MOSQUE_OPERATIONS_PASS'],
+      ['task046_operations', 'TASK046_DATABASE_PASS'],
     ]) {
       const log = sql([
         ...fixture,
@@ -117,6 +120,12 @@ export async function runAuthorizationProof({ admin, make, databaseUrl }) {
         );
     }
     marker('MATI_AUTHORIZATION_DATABASE_PASS');
+    await verifyTask046Concurrency({
+      databaseUrl,
+      actor: local.id,
+      subject: subject.id,
+      session,
+    });
 
     const scopes = [
       ...fixture,

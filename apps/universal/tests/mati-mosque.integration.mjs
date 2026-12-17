@@ -14,7 +14,7 @@ async function mail(path) {
   return response.json();
 }
 
-async function findInvitation(email, origin) {
+export async function findInvitation(email, origin) {
   for (let attempt = 0; attempt < 20; attempt++) {
     const list = await mail('/api/v1/messages?limit=50');
     assert(Array.isArray(list.messages));
@@ -50,6 +50,7 @@ export async function verifyFirstMosque({
   snapshot,
   address,
   native,
+  verifyScopedAdministration,
 }) {
   const password = randomBytes(32).toString('base64url') + 'aA1!';
   const reason = 'Synthetic first mosque';
@@ -204,7 +205,30 @@ export async function verifyFirstMosque({
   const nativeAllowed = await nativeSession(nativeRequest);
   assert.equal(nativeAllowed.status, 200);
   assert.deepEqual(await nativeAllowed.json(), allowed);
+  if (verifyScopedAdministration)
+    await verifyScopedAdministration({
+      mosqueId,
+      mosqueAdmin,
+      contextId: contexts[0].id,
+      platformCookie,
+      platformContextId: platform.contextId,
+      request,
+      body,
+      nativeSession,
+      address,
+      signIn,
+      assure,
+    });
   await body('/auth/sign-out', {}, { cookie: mosqueAdmin });
   assert.equal((await nativeSession(nativeRequest)).status, 401);
+  if (verifyScopedAdministration)
+    assert.equal(
+      (
+        await nativeSession(
+          request('account.list', { mosqueId }, contexts[0].id),
+        )
+      ).status,
+      401,
+    );
   await body('/auth/sign-out', {}, { cookie: platformCookie });
 }

@@ -5,6 +5,8 @@ import { createAuthorizationProvider } from '../authorization.mjs';
 import { createSessionService } from '../session.mjs';
 import { createSupabaseProvider } from '../supabase.mjs';
 import { adminStatus, parseAdminRequest } from './contracts.mjs';
+import { accountOperationNames, createAccountOperations } from './accounts.mjs';
+import { createStaffOperations, staffOperationNames } from './staff.mjs';
 import {
   createInviteProvisioner,
   createMosqueOperations,
@@ -65,9 +67,20 @@ export function createAdminSessionService({
     makeClient,
     provisionInvite: invite.provisionInvite,
   });
-  const handlers = Object.fromEntries(
-    mosqueOperationNames.map((name) => [name, mosque]),
-  );
+  const handlers = Object.fromEntries([
+    ...mosqueOperationNames.map((name) => [name, mosque]),
+    ...accountOperationNames.map((name) => [
+      name,
+      createAccountOperations({
+        makeClient,
+        provisionInvite: invite.provisionInvite,
+      }),
+    ]),
+    ...staffOperationNames.map((name) => [
+      name,
+      createStaffOperations({ makeClient }),
+    ]),
+  ]);
   return createSessionService({
     origin,
     store,

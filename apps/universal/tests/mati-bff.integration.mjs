@@ -9,6 +9,7 @@ import { createSupabaseProvider } from '../../../packages/auth-bff/src/supabase.
 import { createAdminSessionService } from '../../../packages/auth-bff/src/admin/router.mjs';
 import { runAuthorizationProof } from './mati-authorization.integration.mjs';
 import { verifyFirstMosque } from './mati-mosque.integration.mjs';
+import { verifyTask046 } from './mati-task046.integration.mjs';
 
 const emit = (stage) => process.stdout.write(stage + '\n');
 for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace'])
@@ -45,6 +46,12 @@ async function main() {
     persistSession: false,
     autoRefreshToken: false,
     detectSessionInUrl: false,
+  };
+  const providerLoss = {
+    nextInviteResponse: false,
+    observed: false,
+    nextCompletion: false,
+    completionObserved: false,
   };
   const localFetch = (admin) => async (input, init) => {
     const url = new URL(
@@ -90,15 +97,37 @@ async function main() {
           '/rest/v1/rpc/mamoor_authorization_contexts',
           '/rest/v1/rpc/mamoor_validate_context',
           '/rest/v1/rpc/mamoor_mosque_operation',
+          '/rest/v1/rpc/mamoor_account_operation',
+          '/rest/v1/rpc/mamoor_staff_operation',
         ].includes(url.pathname) &&
         !url.search &&
         !url.hash);
     check(admin ? adminPath : userPath);
-    return fetch(input, {
+    if (
+      admin &&
+      providerLoss.nextCompletion &&
+      url.pathname === '/rest/v1/rpc/mamoor_complete_invite'
+    ) {
+      providerLoss.nextCompletion = false;
+      providerLoss.completionObserved = true;
+      throw new Error('Synthetic completion connection failure');
+    }
+    const response = await fetch(input, {
       ...init,
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
     });
+    if (
+      admin &&
+      providerLoss.nextInviteResponse &&
+      url.pathname === '/auth/v1/invite' &&
+      response.ok
+    ) {
+      providerLoss.nextInviteResponse = false;
+      providerLoss.observed = true;
+      throw new Error('Synthetic provider response loss after accepted invite');
+    }
+    return response;
   };
   const make = (token) =>
     createClient(api.origin, userKey, {
@@ -282,6 +311,8 @@ async function main() {
       ),
     );
   let platformId;
+  const task046Address = 'mati-local-' + randomUUID() + '@example.com';
+  const task046SecondAddress = 'mati-local-' + randomUUID() + '@example.com';
   check(counts() === '0,0');
   try {
     const created = await admin.auth.admin.createUser({
@@ -341,6 +372,16 @@ async function main() {
       snapshot,
       address,
       native,
+      verifyScopedAdministration: (fixture) =>
+        verifyTask046({
+          ...fixture,
+          admin,
+          origin,
+          sql,
+          localAddress: task046Address,
+          secondAddress: task046SecondAddress,
+          providerLoss,
+        }),
     });
   } finally {
     for (const record of records.values())
@@ -352,6 +393,12 @@ async function main() {
       (user) => user.email === platform.email,
     );
     const nominee = listed.data.users.find((user) => user.email === address);
+    const local = listed.data.users.find(
+      (user) => user.email === task046Address,
+    );
+    const secondLocal = listed.data.users.find(
+      (user) => user.email === task046SecondAddress,
+    );
     if (owner) check(!platformId || owner.id === platformId);
     if (owner)
       sql(
@@ -360,7 +407,11 @@ async function main() {
         SELECT DISTINCT mosque_id FROM mamoor_authz.mosque_events WHERE actor_id = :'platform';
       CREATE TEMP TABLE owned_grants ON COMMIT DROP AS
         SELECT grant_id FROM mamoor_authz.role_grants
-        WHERE user_id IN (:'platform', :'nominee') OR mosque_id IN (SELECT mosque_id FROM owned_mosques);
+        WHERE user_id IN (:'platform', :'nominee', :'local', :'second_local') OR mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.staff_assignments WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.staff_profiles WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.local_admin_requests WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.local_memberships WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.invite_activation_events WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.invite_delivery_events WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.mosque_requests WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
@@ -370,15 +421,19 @@ async function main() {
       DELETE FROM mamoor_authz.role_grant_events WHERE grant_id IN (SELECT grant_id FROM owned_grants);
       DELETE FROM mamoor_authz.role_grants WHERE grant_id IN (SELECT grant_id FROM owned_grants);
       DELETE FROM mamoor_authz.mosques WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.halaqa_scopes WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.mosque_scopes WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
-      DELETE FROM mamoor_authz.accounts WHERE user_id IN (:'platform', :'nominee');
+      DELETE FROM mamoor_authz.accounts WHERE user_id IN (:'platform', :'nominee', :'local', :'second_local');
       COMMIT;`,
         {
           platform: owner.id,
           nominee: nominee?.id ?? '00000000-0000-0000-0000-000000000000',
+          local: local?.id ?? '00000000-0000-0000-0000-000000000000',
+          second_local:
+            secondLocal?.id ?? '00000000-0000-0000-0000-000000000000',
         },
       );
-    for (const owned of [owner, nominee]) {
+    for (const owned of [owner, nominee, local, secondLocal]) {
       if (owned) check(!(await admin.auth.admin.deleteUser(owned.id)).error);
     }
     check(counts() === '0,0');
