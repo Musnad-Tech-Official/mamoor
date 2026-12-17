@@ -44,6 +44,8 @@ export async function verifyTask046({
     expectedRevision: 0,
     requestId: randomUUID(),
     email: '  ' + address.toUpperCase() + '  ',
+    fullName: 'Synthetic Local Account',
+    preferredLanguage: 'ar',
   };
   const deniedFirstAdmin = await invoke(
     'mosque.inviteFirstAdmin',
@@ -143,7 +145,7 @@ export async function verifyTask046({
         { status: 503 },
       )
     ).kind,
-    'error',
+    'blocked',
   );
   assert.equal(providerLoss.completionObserved, true);
   assert.equal(
@@ -166,7 +168,7 @@ export async function verifyTask046({
         { status: 503 },
       )
     ).kind,
-    'error',
+    'blocked',
   );
   const localCookie = await signIn(address, password);
   await assure(localCookie);
@@ -199,6 +201,19 @@ export async function verifyTask046({
     requestId: randomUUID(),
   });
   assert.equal(teacher.kind, 'ok');
+  teacher.data = (
+    await invoke('staff.edit', {
+      mosqueId,
+      profileId: teacher.data.profileId,
+      name: 'Synthetic Teacher Updated',
+      joiningDate: '2026-01-01',
+      notes: 'Synthetic administrative note',
+      expectedRevision: teacher.data.revision,
+      requestId: randomUUID(),
+    })
+  ).data;
+  assert.equal(teacher.data.joiningDate, '2026-01-01');
+  assert.equal(teacher.data.notes, 'Synthetic administrative note');
   const supervisor = await invoke('staff.create', {
     mosqueId,
     subjectId: local.subjectId,
@@ -283,6 +298,51 @@ export async function verifyTask046({
   ).contexts;
   assert.equal(localContexts.length, 1);
   assert.equal(localContexts[0].halaqaId, halaqaId);
+  const personal = {
+    mosqueId,
+    fullName: 'Synthetic Personal Update',
+    preferredLanguage: 'en',
+    phone: '+0000000000',
+    expectedRevision: local.revision,
+    requestId: randomUUID(),
+    reason,
+  };
+  assert.equal(
+    (
+      await invoke(
+        'account.editPersonal',
+        { ...personal, role: 'mosque_admin' },
+        localCookie,
+        localContexts[0].id,
+        400,
+      )
+    ).kind,
+    'error',
+  );
+  assert.equal(
+    (
+      await invoke(
+        'account.editPersonal',
+        { ...personal, subjectId: randomUUID() },
+        localCookie,
+        localContexts[0].id,
+        400,
+      )
+    ).kind,
+    'error',
+  );
+  const personalResult = await invoke(
+    'account.editPersonal',
+    personal,
+    localCookie,
+    localContexts[0].id,
+  );
+  assert.equal(personalResult.data.subjectId, local.subjectId);
+  assert.equal(personalResult.data.fullName, personal.fullName);
+  assert.equal(personalResult.data.roles.length, 1);
+  assert.equal(personalResult.data.roles[0].role, 'teacher');
+  local.revision = personalResult.data.revision;
+  mark('MATI_TASK046_PERSONAL_FIELDS_NO_SELF_GRANT_PASS');
   assert.equal(
     (
       await invoke(
@@ -388,6 +448,54 @@ export async function verifyTask046({
   });
   assert.equal(suspension.kind, 'ok');
   assert.equal(suspension.data.status, 'suspended');
+  const deniedLogin = await body('/auth/sign-in', { email: address, password });
+  assert.notEqual(deniedLogin.kind, 'identity-verified');
+  const restoredAccount = await invoke('account.transition', {
+    mosqueId,
+    subjectId: local.subjectId,
+    status: 'active',
+    expectedRevision: suspension.data.revision,
+    requestId: randomUUID(),
+    reason,
+  });
+  const restoredCookie = await signIn(address, password);
+  assert.deepEqual(
+    (await body('/auth/contexts', {}, { cookie: restoredCookie })).contexts,
+    [],
+  );
+  await body('/auth/sign-out', {}, { cookie: restoredCookie });
+  const archivedAccount = await invoke('account.transition', {
+    mosqueId,
+    subjectId: local.subjectId,
+    status: 'archived',
+    expectedRevision: restoredAccount.data.revision,
+    requestId: randomUUID(),
+    reason,
+  });
+  assert.notEqual(
+    (await body('/auth/sign-in', { email: address, password })).kind,
+    'identity-verified',
+  );
+  assert.equal(
+    (
+      await invoke(
+        'account.transition',
+        {
+          mosqueId,
+          subjectId: local.subjectId,
+          status: 'active',
+          expectedRevision: archivedAccount.data.revision,
+          requestId: randomUUID(),
+          reason,
+        },
+        mosqueAdmin,
+        contextId,
+        403,
+      )
+    ).kind,
+    'error',
+  );
+  mark('MATI_TASK046_ACCOUNT_LIFECYCLE_NO_SCOPE_RESTORE_PASS');
   const nativeRead = await localNative(
     request('account.list', { mosqueId }, contextId),
   );

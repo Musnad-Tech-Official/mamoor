@@ -18,6 +18,8 @@ const assignment = {
   endedAt: null,
 };
 const profile = {
+  joiningDate: '2026-01-01',
+  notes: null,
   mosqueId,
   subjectId,
   profileId,

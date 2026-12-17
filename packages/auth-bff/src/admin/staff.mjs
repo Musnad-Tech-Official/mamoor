@@ -34,8 +34,10 @@ const mutationFields = {
     'name',
     'requestId',
     'expectedRevision',
+    'joiningDate',
+    'notes',
   ],
-  'staff.edit': [...base, 'name'],
+  'staff.edit': [...base, 'name', 'joiningDate', 'notes'],
   'staff.transition': [...base, 'status', 'reason'],
   'staff.assign': [
     ...base,
@@ -59,6 +61,12 @@ function profile(value, mosqueId, profileId) {
     typeof value.name !== 'string' ||
     !value.name.trim() ||
     value.name.length > 120 ||
+    typeof value.joiningDate !== 'string' ||
+    !/^\d{4}-\d\d-\d\d$/.test(value.joiningDate) ||
+    !(
+      value.notes === null ||
+      (typeof value.notes === 'string' && value.notes.length <= 1000)
+    ) ||
     !Number.isSafeInteger(value.revision) ||
     value.revision < 1 ||
     !Array.isArray(value.assignments) ||
@@ -81,6 +89,8 @@ function profile(value, mosqueId, profileId) {
     name: value.name,
     status: value.status,
     revision: value.revision,
+    joiningDate: value.joiningDate,
+    notes: value.notes,
     assignments: value.assignments.map(
       ({
         assignmentId,
@@ -120,7 +130,9 @@ export function createStaffOperations({ makeClient }) {
     const required =
       operation === 'staff.list'
         ? ['mosqueId']
-        : allowed?.filter((key) => key !== 'effectiveEnd');
+        : allowed?.filter(
+            (key) => !['effectiveEnd', 'joiningDate', 'notes'].includes(key),
+          );
     if (
       !uuid.test(contextId) ||
       !allowed ||
@@ -128,6 +140,9 @@ export function createStaffOperations({ makeClient }) {
       (data.type && !types.has(data.type)) ||
       (data.role && !types.has(data.role)) ||
       (data.status && !lifecycleStates.has(data.status)) ||
+      (data.joiningDate &&
+        (!/^\d{4}-\d\d-\d\d$/.test(data.joiningDate) ||
+          !Number.isFinite(Date.parse(data.joiningDate)))) ||
       (operation === 'staff.create' && data.expectedRevision !== 0) ||
       (operation === 'staff.assign' &&
         (!timestamp(data.effectiveStart) ||

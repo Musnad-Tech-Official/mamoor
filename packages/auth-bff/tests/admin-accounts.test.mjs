@@ -10,6 +10,12 @@ const requestId = randomUUID();
 const session = { access_token: 'synthetic-caller' };
 const email = 'person@example.test';
 const account = {
+  fullName: 'Synthetic',
+  phone: null,
+  preferredLanguage: 'ar',
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+  lastSuccessfulLogin: null,
   mosqueId,
   subjectId,
   email,
@@ -32,6 +38,8 @@ const args = {
     email: '  PERSON@EXAMPLE.TEST ',
     expectedRevision: 0,
     reason: 'Synthetic invite',
+    fullName: 'Synthetic',
+    preferredLanguage: 'ar',
   },
 };
 const adapter = (reply, provisionInvite = assert.fail) =>
@@ -245,4 +253,34 @@ test('account transitions require exact subject and mutation acknowledgement', a
     (await adapter({ data: { ...data, requestId: randomUUID() } })(input)).code,
     'unconfirmed',
   );
+});
+
+test('personal edits accept only bounded details and cannot submit identity or role changes', async () => {
+  const input = {
+    ...args,
+    operation: 'account.editPersonal',
+    data: {
+      mosqueId,
+      requestId,
+      expectedRevision: 1,
+      reason: 'Personal edit',
+      fullName: 'Synthetic',
+      preferredLanguage: 'ar',
+    },
+  };
+  const data = { ...account, requestId, revision: 2 };
+  assert.deepEqual(await adapter({ data })(input), { kind: 'ok', data });
+  for (const patch of [
+    { subjectId },
+    { role: 'mosque_admin' },
+    { email: 'change@example.test' },
+    { preferredLanguage: 'invalid' },
+    { fullName: '' },
+  ]) {
+    const run = createAccountOperations({ makeClient: assert.fail });
+    assert.equal(
+      (await run({ ...input, data: { ...input.data, ...patch } })).code,
+      'invalid',
+    );
+  }
 });

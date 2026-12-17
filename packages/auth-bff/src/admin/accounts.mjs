@@ -16,6 +16,7 @@ export const accountOperationNames = Object.freeze([
   ...read,
   'account.provision',
   'account.transition',
+  'account.editPersonal',
 ]);
 
 export function rpcError(failure) {
@@ -50,7 +51,16 @@ export function validFields(data, allowed, required) {
       return (
         typeof value === 'string' &&
         value.trim().length > 0 &&
-        value.length <= (key === 'email' ? 254 : key === 'reason' ? 400 : 120)
+        value.length <=
+          (key === 'email'
+            ? 254
+            : key === 'reason'
+              ? 400
+              : key === 'notes'
+                ? 1000
+                : key === 'phone'
+                  ? 40
+                  : 120)
       );
     })
   );
@@ -74,6 +84,23 @@ function account(value, mosqueId, subjectId) {
     (subjectId && value.subjectId !== subjectId.toLowerCase()) ||
     typeof value.email !== 'string' ||
     value.email.length > 254 ||
+    !(
+      value.fullName === null ||
+      (typeof value.fullName === 'string' && value.fullName.length <= 120)
+    ) ||
+    !(
+      value.phone === null ||
+      (typeof value.phone === 'string' && value.phone.length <= 40)
+    ) ||
+    !['ar', 'en'].includes(value.preferredLanguage) ||
+    ![value.createdAt, value.updatedAt].every(
+      (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)),
+    ) ||
+    !(
+      value.lastSuccessfulLogin === null ||
+      (typeof value.lastSuccessfulLogin === 'string' &&
+        Number.isFinite(Date.parse(value.lastSuccessfulLogin)))
+    ) ||
     !['pending', ...lifecycleStates].includes(value.status) ||
     !Number.isSafeInteger(value.revision) ||
     value.revision < 1 ||
@@ -91,6 +118,12 @@ function account(value, mosqueId, subjectId) {
     email: value.email,
     status: value.status,
     revision: value.revision,
+    fullName: value.fullName,
+    phone: value.phone,
+    preferredLanguage: value.preferredLanguage,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+    lastSuccessfulLogin: value.lastSuccessfulLogin,
     roles: value.roles.map(({ role, halaqaId }) => ({ role, halaqaId })),
   };
 }
@@ -115,20 +148,38 @@ export function createAccountOperations({ makeClient, provisionInvite }) {
             ]
           : operation === 'account.provision'
             ? [
-                [...commonMutation, 'email'],
-                [...commonMutation, 'email'],
+                [
+                  ...commonMutation,
+                  'email',
+                  'fullName',
+                  'phone',
+                  'preferredLanguage',
+                ],
+                [...commonMutation, 'email', 'fullName', 'preferredLanguage'],
               ]
             : operation === 'account.transition'
               ? [
                   [...commonMutation, 'subjectId', 'status'],
                   [...commonMutation, 'subjectId', 'status'],
                 ]
-              : null;
+              : operation === 'account.editPersonal'
+                ? [
+                    [
+                      ...commonMutation,
+                      'fullName',
+                      'phone',
+                      'preferredLanguage',
+                    ],
+                    [...commonMutation, 'fullName', 'preferredLanguage'],
+                  ]
+                : null;
     if (
       !uuid.test(contextId) ||
       !fields ||
       !validFields(data, ...fields) ||
       (data.status && !lifecycleStates.has(data.status)) ||
+      (data.preferredLanguage &&
+        !['ar', 'en'].includes(data.preferredLanguage)) ||
       (operation === 'account.provision' &&
         (data.expectedRevision !== 0 ||
           !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email.trim())))

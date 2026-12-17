@@ -411,6 +411,7 @@ async function main() {
       DELETE FROM mamoor_authz.staff_assignments WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.staff_profiles WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.local_admin_requests WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
+      DELETE FROM mamoor_authz.local_invite_details WHERE request_id IN(SELECT request_id FROM mamoor_authz.managed_invites WHERE mosque_id IN(SELECT mosque_id FROM owned_mosques));
       DELETE FROM mamoor_authz.local_memberships WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.invite_activation_events WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
       DELETE FROM mamoor_authz.invite_delivery_events WHERE mosque_id IN (SELECT mosque_id FROM owned_mosques);
@@ -450,6 +451,10 @@ async function main() {
 
 try {
   await main();
-} catch {
+} catch (error) {
+  const frame = error?.stack?.match(
+    /(?:mati-[a-z-]+\.integration|task046-concurrency)\.mjs:[0-9]+:[0-9]+/,
+  );
+  if (frame) emit('MATI_FAILURE_LOCATION ' + frame[0]);
   process.exitCode = 1;
 }

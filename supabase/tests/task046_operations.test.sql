@@ -36,7 +36,7 @@ SELECT pg_temp.expect_error(format('SELECT public.mamoor_account_operation(%L,%L
 SELECT set_config('request.jwt.claims',:'sa_claims',true);
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_account_operation(%L,%L,%L)',:'sa_ctx','account.list',jsonb_build_object('mosqueId',:'target')),'42501');
 SELECT set_config('request.jwt.claims',:'claims',true);
-SELECT jsonb_build_object('mosqueId',:'target','email','  '||upper(:'subject_email')||'  ','expectedRevision',0,'requestId',gen_random_uuid(),'reason','Fixture provisioning') AS provision \gset
+SELECT jsonb_build_object('mosqueId',:'target','email','  '||upper(:'subject_email')||'  ','expectedRevision',0,'requestId',gen_random_uuid(),'reason','Fixture provisioning','fullName','Synthetic Fixture','preferredLanguage','ar') AS provision \gset
 SELECT public.mamoor_account_operation(:'ctx','account.provision',:'provision') AS provision_result \gset
 SELECT pg_temp.check_that(:'provision_result'::jsonb#>>'{invitation,status}'='eligible' AND :'provision_result'::jsonb#>>'{invitation,subjectId}'=:'subject_user','eligible identity reconciled');
 SELECT pg_temp.check_that(public.mamoor_account_operation(:'ctx','account.provision',:'provision')=:'provision_result'::jsonb,'durable provisioning retry');

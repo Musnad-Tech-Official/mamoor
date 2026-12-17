@@ -6,6 +6,11 @@ CREATE TABLE mamoor_authz.local_memberships (
  user_id uuid NOT NULL REFERENCES mamoor_authz.accounts,
  status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended','archived')),
  revision integer NOT NULL DEFAULT 1 CHECK(revision > 0),
+ full_name text CHECK(length(btrim(full_name)) BETWEEN 1 AND 120),
+ phone text CHECK(length(phone)<=40),
+ preferred_language text NOT NULL DEFAULT 'ar' CHECK(preferred_language IN ('ar','en')),
+ created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+ updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
  PRIMARY KEY(mosque_id,user_id)
 );
 INSERT INTO mamoor_authz.local_memberships(mosque_id,user_id)
@@ -19,6 +24,8 @@ CREATE TABLE mamoor_authz.staff_profiles (
  name text NOT NULL CHECK(length(btrim(name)) BETWEEN 1 AND 120),
  status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended','archived')),
  revision integer NOT NULL DEFAULT 1 CHECK(revision > 0),
+ joining_date date NOT NULL DEFAULT current_date,
+ notes text CHECK(length(notes)<=1000),
  FOREIGN KEY(mosque_id,user_id) REFERENCES mamoor_authz.local_memberships,
  UNIQUE(mosque_id,user_id,type), UNIQUE(mosque_id,profile_id)
 );
@@ -49,10 +56,18 @@ CREATE TABLE mamoor_authz.local_admin_requests (
  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
  PRIMARY KEY(actor_id,request_id)
 );
+CREATE TABLE mamoor_authz.local_invite_details (
+ request_id uuid PRIMARY KEY REFERENCES mamoor_authz.managed_invites,
+ full_name text NOT NULL CHECK(length(btrim(full_name)) BETWEEN 1 AND 120),
+ phone text CHECK(length(phone)<=40),
+ preferred_language text NOT NULL DEFAULT 'ar' CHECK(preferred_language IN ('ar','en'))
+);
 ALTER TABLE mamoor_authz.local_memberships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mamoor_authz.staff_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mamoor_authz.staff_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mamoor_authz.local_admin_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mamoor_authz.local_invite_details ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mamoor_authz.local_invite_details FROM PUBLIC,anon,authenticated,service_role;
 REVOKE ALL ON mamoor_authz.local_memberships,mamoor_authz.staff_profiles,mamoor_authz.staff_assignments,mamoor_authz.local_admin_requests FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE FUNCTION mamoor_authz.ensure_local_membership()
@@ -73,14 +88,26 @@ REVOKE ALL ON FUNCTION mamoor_authz.ensure_local_membership() FROM PUBLIC,anon,a
 CREATE OR REPLACE FUNCTION mamoor_authz.eligible_grants(actor_id uuid)
 RETURNS SETOF mamoor_authz.role_grants LANGUAGE sql STABLE SET search_path = '' AS $$
  SELECT g.* FROM mamoor_authz.role_grants g JOIN mamoor_authz.accounts a USING(user_id)
+ JOIN auth.users u ON u.id=a.user_id
  LEFT JOIN mamoor_authz.mosque_scopes m USING(mosque_id)
  LEFT JOIN mamoor_authz.halaqa_scopes h ON (h.mosque_id,h.halaqa_id)=(g.mosque_id,g.halaqa_id)
  WHERE g.user_id=actor_id AND a.status='active' AND g.revoked_at IS NULL
+ AND u.email_confirmed_at IS NOT NULL AND NOT u.is_anonymous AND u.deleted_at IS NULL
+ AND (u.banned_until IS NULL OR u.banned_until<=statement_timestamp())
  AND (g.mosque_id IS NULL OR m.eligible) AND (g.halaqa_id IS NULL OR h.eligible)
  AND NOT EXISTS(SELECT FROM mamoor_authz.local_memberships lm WHERE lm.mosque_id=g.mosque_id AND lm.user_id=g.user_id AND lm.status<>'active')
  AND NOT EXISTS(SELECT FROM mamoor_authz.staff_profiles p WHERE p.mosque_id=g.mosque_id AND p.user_id=g.user_id AND p.type=g.role::text
  AND (p.status<>'active' OR NOT EXISTS(SELECT FROM mamoor_authz.staff_assignments s WHERE s.profile_id=p.profile_id AND s.grant_id=g.grant_id
  AND s.ended_at IS NULL AND s.effective_start<=statement_timestamp() AND (s.effective_end IS NULL OR s.effective_end>statement_timestamp()))))
+$$;
+
+-- A legacy freshly activated first MA has no membership until its separate
+-- assignment. Established local accounts with no active mosque cannot sign in.
+CREATE OR REPLACE FUNCTION public.mamoor_account_eligible()
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+ SELECT mamoor_authz.current_actor() IS NOT NULL AND
+ (NOT EXISTS(SELECT FROM mamoor_authz.local_memberships WHERE user_id=auth.uid())
+ OR EXISTS(SELECT FROM mamoor_authz.local_memberships WHERE user_id=auth.uid() AND status='active'))
 $$;
 
 CREATE FUNCTION mamoor_authz.local_subject_eligible(target uuid, subject uuid)
@@ -122,7 +149,9 @@ BEGIN
  IF FOUND AND i.purpose='local_account' AND NOT mamoor_authz.invite_authority(i) THEN RETURN false; END IF;
  ok := public.mamoor_complete_invite_task044(identity_id,proof_digest);
  IF ok AND i.purpose='local_account' THEN
- INSERT INTO mamoor_authz.local_memberships(mosque_id,user_id) VALUES(i.mosque_id,identity_id) ON CONFLICT DO NOTHING;
+ INSERT INTO mamoor_authz.local_memberships(mosque_id,user_id,full_name,phone,preferred_language)
+ SELECT i.mosque_id,identity_id,d.full_name,d.phone,d.preferred_language
+ FROM mamoor_authz.local_invite_details d WHERE d.request_id=i.request_id ON CONFLICT DO NOTHING;
  END IF;
  RETURN ok;
 END;
@@ -134,6 +163,8 @@ GRANT EXECUTE ON FUNCTION public.mamoor_complete_invite(uuid,text) TO service_ro
 CREATE FUNCTION mamoor_authz.account_summary(target uuid, subject uuid)
 RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
  SELECT jsonb_build_object('mosqueId',l.mosque_id,'subjectId',l.user_id,'email',u.email,'status',l.status,'revision',l.revision,
+ 'fullName',l.full_name,'phone',l.phone,'preferredLanguage',l.preferred_language,
+ 'createdAt',l.created_at,'updatedAt',l.updated_at,'lastSuccessfulLogin',u.last_sign_in_at,
  'roles',coalesce((SELECT jsonb_agg(jsonb_build_object('role',g.role,'halaqaId',g.halaqa_id) ORDER BY g.grant_id)
  FROM mamoor_authz.role_grants g WHERE g.user_id=l.user_id AND g.mosque_id=l.mosque_id AND g.revoked_at IS NULL),'[]'::jsonb))
  FROM mamoor_authz.local_memberships l JOIN auth.users u ON u.id=l.user_id WHERE l.mosque_id=target AND l.user_id=subject
@@ -141,7 +172,7 @@ $$;
 CREATE FUNCTION mamoor_authz.staff_summary(p mamoor_authz.staff_profiles)
 RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
  SELECT jsonb_build_object('profileId',p.profile_id,'mosqueId',p.mosque_id,'subjectId',p.user_id,'type',p.type,'name',p.name,
- 'status',p.status,'revision',p.revision,'assignments',coalesce((SELECT jsonb_agg(jsonb_build_object('assignmentId',s.assignment_id,
+ 'status',p.status,'revision',p.revision,'joiningDate',p.joining_date,'notes',p.notes,'assignments',coalesce((SELECT jsonb_agg(jsonb_build_object('assignmentId',s.assignment_id,
  'halaqaId',s.halaqa_id,'role',s.role,'effectiveStart',s.effective_start,'effectiveEnd',s.effective_end,'endedAt',s.ended_at) ORDER BY s.effective_start,s.assignment_id)
  FROM mamoor_authz.staff_assignments s WHERE s.profile_id=p.profile_id),'[]'::jsonb))
 $$;
@@ -163,10 +194,17 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE actor uuid; target uuid; subject uuid; req uuid; old mamoor_authz.local_admin_requests; l mamoor_authz.local_memberships;
  i mamoor_authz.managed_invites; result jsonb; keys text[]; page_size int; digest bytea;
 BEGIN
- IF operation IS NULL OR operation NOT IN ('account.list','account.get','account.provision','account.transition')
+ IF operation IS NULL OR operation NOT IN ('account.list','account.get','account.provision','account.transition','account.editPersonal')
  OR jsonb_typeof(data) IS DISTINCT FROM 'object' OR octet_length(data::text)>8192 THEN RAISE EXCEPTION 'invalid' USING ERRCODE='22023'; END IF;
  IF operation NOT IN ('account.list','account.get') THEN UPDATE mamoor_authz.admin_write_guard SET singleton=true WHERE singleton; END IF;
- target:=(data->>'mosqueId')::uuid; actor:=mamoor_authz.local_admin_context(context_id,target);
+ target:=(data->>'mosqueId')::uuid;
+ IF operation='account.editPersonal' THEN
+ actor:=mamoor_authz.current_actor();
+ IF actor IS NULL OR auth.jwt()->>'aal' IS DISTINCT FROM 'aal2' OR NOT EXISTS(
+ SELECT FROM mamoor_authz.eligible_grants(actor) g JOIN mamoor_authz.mosques m USING(mosque_id)
+ WHERE g.grant_id=context_id AND g.mosque_id=target AND g.role<>'super_admin' AND m.status='active')
+ THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
+ ELSE actor:=mamoor_authz.local_admin_context(context_id,target); END IF;
  IF operation='account.list' THEN
  PERFORM mamoor_authz.mosque_require_fields(data,ARRAY['mosqueId','search','status','limit','cursor'],ARRAY['mosqueId']);
  page_size:=coalesce((data->>'limit')::int,25);
@@ -185,8 +223,12 @@ BEGIN
  IF result IS NULL THEN RAISE EXCEPTION 'missing' USING ERRCODE='P0002'; END IF; RETURN result;
  END IF;
  keys:=ARRAY['mosqueId','requestId','expectedRevision','reason'];
- IF operation='account.provision' THEN keys:=keys||ARRAY['email']; ELSE keys:=keys||ARRAY['subjectId','status']; END IF;
- PERFORM mamoor_authz.mosque_require_fields(data,keys,keys);
+ IF operation='account.provision' THEN keys:=keys||ARRAY['email','fullName','preferredLanguage'];
+ ELSIF operation='account.editPersonal' THEN keys:=keys||ARRAY['fullName','preferredLanguage'];
+ ELSE keys:=keys||ARRAY['subjectId','status']; END IF;
+ PERFORM mamoor_authz.mosque_require_fields(data,keys||CASE WHEN operation IN ('account.provision','account.editPersonal') THEN ARRAY['phone'] ELSE ARRAY[]::text[] END,keys);
+ IF (data ? 'fullName' AND length(btrim(data->>'fullName'))>120) OR length(data->>'phone')>40
+ OR (data ? 'preferredLanguage' AND data->>'preferredLanguage' NOT IN ('ar','en')) THEN RAISE EXCEPTION 'invalid' USING ERRCODE='22023'; END IF;
  IF length(data->>'reason')>400 THEN RAISE EXCEPTION 'invalid' USING ERRCODE='22023'; END IF;
  req:=(data->>'requestId')::uuid; digest:=sha256(convert_to(data::text,'UTF8'));
  SELECT * INTO old FROM mamoor_authz.local_admin_requests r WHERE r.actor_id=actor AND r.request_id=req;
@@ -212,10 +254,21 @@ BEGIN
  IF operation='account.provision' THEN
  IF (data->>'expectedRevision')::int<>0 THEN RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END IF;
  PERFORM mamoor_authz.reserve_invite('local_account',target,data->>'email',req,actor,context_id);
+ INSERT INTO mamoor_authz.local_invite_details VALUES(req,btrim(data->>'fullName'),data->>'phone',data->>'preferredLanguage');
  SELECT * INTO i FROM mamoor_authz.managed_invites WHERE request_id=req;
  IF i.status='eligible' THEN
- INSERT INTO mamoor_authz.local_memberships(mosque_id,user_id) VALUES(target,i.provider_id) ON CONFLICT DO NOTHING;
+ INSERT INTO mamoor_authz.local_memberships(mosque_id,user_id,full_name,phone,preferred_language)
+ VALUES(target,i.provider_id,btrim(data->>'fullName'),data->>'phone',data->>'preferredLanguage') ON CONFLICT DO NOTHING;
  END IF;
+ ELSIF operation='account.editPersonal' THEN
+ subject:=actor;
+ SELECT * INTO l FROM mamoor_authz.local_memberships WHERE mosque_id=target AND user_id=actor AND status='active';
+ IF NOT FOUND THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
+ IF l.revision<>(data->>'expectedRevision')::int THEN RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END IF;
+ UPDATE mamoor_authz.local_memberships SET full_name=btrim(data->>'fullName'),phone=data->>'phone',
+ preferred_language=data->>'preferredLanguage',revision=revision+1,updated_at=statement_timestamp()
+ WHERE mosque_id=target AND user_id=actor;
+ result:=mamoor_authz.account_summary(target,actor)||jsonb_build_object('requestId',req);
  ELSE
  SELECT * INTO l FROM mamoor_authz.local_memberships WHERE mosque_id=target AND user_id=subject;
  IF NOT FOUND THEN RAISE EXCEPTION 'missing' USING ERRCODE='P0002'; END IF;
@@ -224,7 +277,7 @@ BEGIN
  IF data->>'status'<>'active' AND EXISTS(SELECT FROM mamoor_authz.role_grants g WHERE g.user_id=subject AND g.mosque_id=target AND g.role='mosque_admin' AND g.revoked_at IS NULL)
  AND NOT EXISTS(SELECT FROM mamoor_authz.eligible_grants(actor) g WHERE g.mosque_id=target AND g.role='mosque_admin' AND g.user_id<>subject)
  THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
- UPDATE mamoor_authz.local_memberships SET status=data->>'status',revision=revision+1 WHERE mosque_id=target AND user_id=subject;
+ UPDATE mamoor_authz.local_memberships SET status=data->>'status',revision=revision+1,updated_at=statement_timestamp() WHERE mosque_id=target AND user_id=subject;
  IF data->>'status'<>'active' THEN
  WITH revoked AS (UPDATE mamoor_authz.role_grants SET revoked_at=statement_timestamp() WHERE mosque_id=target AND user_id=subject AND revoked_at IS NULL RETURNING grant_id)
  INSERT INTO mamoor_authz.role_grant_events(actor_id,grant_id,action) SELECT actor,grant_id,'revoke' FROM revoked;
@@ -262,7 +315,7 @@ BEGIN
  AND (NOT data ? 'cursor' OR sp.profile_id>(data->>'cursor')::uuid) AND (NOT data ? 'search' OR strpos(lower(sp.name),lower(data->>'search'))>0)
  AND (NOT data ? 'status' OR sp.status=data->>'status') AND (NOT data ? 'type' OR sp.type=data->>'type') ORDER BY sp.profile_id LIMIT page_size+1),
  shown AS (SELECT * FROM page ORDER BY profile_id LIMIT page_size)
- SELECT jsonb_build_object('items',coalesce(jsonb_agg(mamoor_authz.staff_summary(ROW(shown.profile_id,shown.mosque_id,shown.user_id,shown.type,shown.name,shown.status,shown.revision)::mamoor_authz.staff_profiles) ORDER BY profile_id),'[]'::jsonb),
+ SELECT jsonb_build_object('items',coalesce(jsonb_agg(mamoor_authz.staff_summary(shown::mamoor_authz.staff_profiles) ORDER BY profile_id),'[]'::jsonb),
  'nextCursor',CASE WHEN (SELECT count(*) FROM page)>page_size THEN (SELECT profile_id FROM shown ORDER BY profile_id DESC LIMIT 1) END) INTO result FROM shown;
  RETURN result;
  END IF;
@@ -281,8 +334,10 @@ BEGIN
  END CASE;
  required:=keys;
  IF operation='staff.assign' THEN keys:=keys||ARRAY['effectiveEnd']; END IF;
+ IF operation IN ('staff.create','staff.edit') THEN keys:=keys||ARRAY['joiningDate','notes']; END IF;
  PERFORM mamoor_authz.mosque_require_fields(data,keys,required);
- IF length(data->>'reason')>400 OR length(btrim(data->>'name'))>120 THEN RAISE EXCEPTION 'invalid' USING ERRCODE='22023'; END IF;
+ IF length(data->>'reason')>400 OR length(btrim(data->>'name'))>120 OR length(data->>'notes')>1000
+ OR (data ? 'joiningDate' AND (data->>'joiningDate' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR NOT isfinite((data->>'joiningDate')::date))) THEN RAISE EXCEPTION 'invalid' USING ERRCODE='22023'; END IF;
  req:=(data->>'requestId')::uuid; digest:=sha256(convert_to(data::text,'UTF8'));
  SELECT * INTO old FROM mamoor_authz.local_admin_requests r WHERE r.actor_id=actor AND r.request_id=req;
  IF FOUND THEN
@@ -292,14 +347,14 @@ BEGIN
  IF operation='staff.create' THEN
  IF (data->>'expectedRevision')::int<>0 THEN RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END IF;
  IF NOT mamoor_authz.local_subject_eligible(target,(data->>'subjectId')::uuid) THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
- INSERT INTO mamoor_authz.staff_profiles(mosque_id,user_id,type,name) VALUES(target,(data->>'subjectId')::uuid,data->>'type',btrim(data->>'name')) RETURNING * INTO p;
+ INSERT INTO mamoor_authz.staff_profiles(mosque_id,user_id,type,name,joining_date,notes) VALUES(target,(data->>'subjectId')::uuid,data->>'type',btrim(data->>'name'),coalesce((data->>'joiningDate')::date,current_date),data->>'notes') RETURNING * INTO p;
  ELSE
  SELECT * INTO p FROM mamoor_authz.staff_profiles WHERE mosque_id=target AND profile_id=(data->>'profileId')::uuid;
  IF NOT FOUND THEN RAISE EXCEPTION 'missing' USING ERRCODE='P0002'; END IF;
  IF p.revision<>(data->>'expectedRevision')::int THEN RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END IF;
  IF p.status='archived' THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  CASE operation
- WHEN 'staff.edit' THEN UPDATE mamoor_authz.staff_profiles SET name=btrim(data->>'name') WHERE profile_id=p.profile_id;
+ WHEN 'staff.edit' THEN UPDATE mamoor_authz.staff_profiles SET name=btrim(data->>'name'),joining_date=coalesce((data->>'joiningDate')::date,joining_date),notes=data->>'notes' WHERE profile_id=p.profile_id;
  WHEN 'staff.transition' THEN
  IF data->>'status' NOT IN ('active','suspended','archived') OR p.status=data->>'status' OR
  (data->>'status'='active' AND NOT mamoor_authz.local_subject_eligible(target,p.user_id)) THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
