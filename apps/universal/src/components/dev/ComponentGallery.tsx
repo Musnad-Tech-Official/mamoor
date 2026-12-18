@@ -213,6 +213,7 @@ export function ComponentGallery() {
   );
   const totalPages = Math.max(1, filtered.length);
   const currentPage = Math.min(page, totalPages);
+  const currentRecord = filtered[currentPage - 1];
   const actions = (record: RecordExample) => ({
     label: copy.edit(record.name),
     onPress: () => {
@@ -331,7 +332,7 @@ export function ComponentGallery() {
           />
           <DataTable
             label={copy.records}
-            rows={filtered.slice(currentPage - 1, currentPage)}
+            rows={currentRecord ? [currentRecord] : []}
             rowKey={(row) => row.id}
             columns={[
               { key: 'name', label: copy.name, render: (row) => row.name },
@@ -360,17 +361,17 @@ export function ComponentGallery() {
             nextLabel={copy.next}
             onPageChange={setPage}
           />
-          <RecordList label={copy.records}>
-            {filtered[0] ? (
+          {currentRecord ? (
+            <RecordList label={copy.records}>
               <ListRow
-                title={filtered[0].name}
-                status={badge(filtered[0])}
-                actions={[actions(filtered[0])]}
+                title={currentRecord.name}
+                status={badge(currentRecord)}
+                actions={[actions(currentRecord)]}
               />
-            ) : (
-              <UiText>{copy.feedbackStates.empty}</UiText>
-            )}
-          </RecordList>
+            </RecordList>
+          ) : (
+            <UiText role="status">{copy.feedbackStates.empty}</UiText>
+          )}
         </Card>
       </AdminSection>
       <AdminSection title={copy.scheduling}>

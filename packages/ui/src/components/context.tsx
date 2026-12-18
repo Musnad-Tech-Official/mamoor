@@ -96,9 +96,15 @@ export function UiText({
         ? 'subheading'
         : 'body';
   const typography = useUiText(fontRole);
+  // React Native Web otherwise renders every header as an h1.
+  const headingLevel =
+    Platform.OS === 'web' && props.accessibilityRole === 'header'
+      ? { 'aria-level': kind === 'heading3' ? 3 : kind === 'heading2' ? 2 : 1 }
+      : {};
   return (
     <Text
       ref={ref}
+      {...headingLevel}
       {...webDirection(direction)}
       accessibilityLanguage={locale}
       style={[
