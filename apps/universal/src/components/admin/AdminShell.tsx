@@ -62,6 +62,7 @@ export function AdminShell({
         <ScrollView
           style={styles.scroll}
           contentContainerStyle={styles.scrollContent}
+          keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'}
           keyboardShouldPersistTaps="handled"
         >
           <View role="main" style={styles.body}>

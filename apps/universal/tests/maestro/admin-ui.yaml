@@ -1,6 +1,6 @@
 # Disposable native presentation flow with scoped synthetic replies.
-# iOS can report fields behind the keyboard as visible. Dismiss via the
-# noninteractive shell heading, then reacquire and verify the edited field.
+# iOS can report fields behind the keyboard as visible. Dismiss the
+# keyboard after each edit, then reacquire and verify the edited field.
 # The versioned auth and database checks run separately.
 appId: ${APP_ID}
 ---

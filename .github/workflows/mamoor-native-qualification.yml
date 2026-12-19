@@ -175,8 +175,8 @@ jobs:
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = a75ed1c9fffbd5763c1527d9b7c00ec4bbbb4f1a
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = 9579115bbb102ea7967a35610530a38474b0102a
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b15c11ff5c62102400665575b81f69e0a274c049
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = c441482099a82e7e835815890c2e2647398cf833
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -627,8 +627,8 @@ jobs:
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = a75ed1c9fffbd5763c1527d9b7c00ec4bbbb4f1a
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = 9579115bbb102ea7967a35610530a38474b0102a
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b15c11ff5c62102400665575b81f69e0a274c049
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = c441482099a82e7e835815890c2e2647398cf833
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
