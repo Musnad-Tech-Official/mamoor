@@ -16,12 +16,14 @@ export function createNativeAuthActions({
   freshAuth,
   origin,
   state,
+  consumeInvite,
   now = Date.now,
 }: {
   auth: Auth;
   freshAuth: () => Auth;
   origin: string;
   state: () => IdentityState;
+  consumeInvite?: (tokenHash: string, password: string) => Promise<boolean>;
   now?: () => number;
 }) {
   const url = new URL(origin);
@@ -96,6 +98,8 @@ export function createNativeAuthActions({
     let revoked = false;
     try {
       if (!(await signedOut())) return false;
+      if (purpose === 'invite' && consumeInvite)
+        return await consumeInvite(tokenHash, password);
       isolated = freshAuth();
       if (isolated === auth) throw new Error('Isolated client required');
       const exchange = await isolated.verifyOtp({

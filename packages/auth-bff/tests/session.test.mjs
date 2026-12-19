@@ -1,4 +1,4 @@
-/* global Request:readonly */
+/* global Request:readonly, Response:readonly */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSessionService } from '../src/session.mjs';
@@ -7,7 +7,7 @@ const origin = 'https://example.test';
 const uid = '00000000-0000-4000-8000-000000000001';
 
 // Test-only serialized store. Not a durable or deployable session adapter.
-function fixture(authorization) {
+function fixture(authorization, admin) {
   const records = new Map();
   const locks = new Map();
   let clock = 1000;
@@ -64,21 +64,26 @@ function fixture(authorization) {
     store,
     provider,
     authorization,
+    admin,
     now: () => clock,
   });
-  function send(action, body = {}, cookie) {
+  function send(action, body = {}, cookie, extraHeaders = {}) {
     const headers = {
       origin,
       'content-type': 'application/json',
       'x-mamoor-auth': '1',
+      ...extraHeaders,
     };
     if (cookie) headers.cookie = cookie;
     return handle(
-      new Request(origin + '/auth/' + action, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-      }),
+      new Request(
+        origin + (action.startsWith('/') ? action : '/auth/' + action),
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        },
+      ),
     );
   }
   async function login() {
@@ -106,6 +111,55 @@ function fixture(authorization) {
     allowInsert: (value) => (insertAllowed = value),
   };
 }
+
+test('admin operations require current verified sessions on both transports', async () => {
+  let enabled = true;
+  const received = [];
+  const f = fixture(
+    {
+      eligible: async (session) =>
+        enabled &&
+        (session.token === 'server-only' ||
+          session.access_token === 'existing.native.session'),
+    },
+    (session, input) => {
+      received.push({ session, input });
+      return new Response('{}', { status: 200 });
+    },
+  );
+  const body = {
+    version: 1,
+    operation: 'mosque.list',
+    contextId: uid,
+    data: {},
+  };
+  const web = '/admin/v1/operation';
+  const native = '/admin/v1/native-operation';
+  const bearer = { authorization: 'Bearer existing.native.session' };
+  assert.equal((await f.send(web, body)).status, 401);
+  const cookie = await f.login();
+  assert.equal((await f.send(web, body, cookie)).status, 200);
+  assert.equal(received[0].session.version, 2);
+  assert.deepEqual(received[0].input, body);
+  assert.notEqual((await f.send(native, body, cookie, bearer)).status, 200);
+  assert.notEqual(
+    (
+      await f.send(native, body, null, {
+        ...bearer,
+        'sec-fetch-site': 'same-origin',
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await f.send(native, body, null, bearer)).status, 200);
+  assert.deepEqual(received[1].session, {
+    access_token: 'existing.native.session',
+  });
+  enabled = false;
+  assert.equal((await f.send(web, body, cookie)).status, 401);
+  assert.equal((await f.send(native, body, null, bearer)).status, 401);
+  assert.equal(received.length, 2);
+});
 
 test('session lifecycle verifies every restore and keeps tokens server-side', async () => {
   const f = fixture();

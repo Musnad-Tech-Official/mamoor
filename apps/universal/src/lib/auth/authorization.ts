@@ -1,3 +1,5 @@
+import type { AdminTransport } from '../admin/contracts';
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const ACCOUNT_ROLES = [
@@ -17,6 +19,7 @@ export type AuthorizationContext = {
 export interface AuthorizationTransport {
   contexts(): Promise<AuthorizationContext[] | null>;
   validate(contextId: string): Promise<boolean>;
+  admin?: AdminTransport;
 }
 
 export function isContextId(value: unknown): value is string {

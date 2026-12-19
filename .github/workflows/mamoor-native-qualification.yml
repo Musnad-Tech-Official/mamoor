@@ -7,10 +7,15 @@ on:
       - .github/workflows/mamoor-native-qualification.yml
       - apps/universal/src/lib/auth/**
       - apps/universal/src/components/auth/**
+      - apps/universal/src/components/admin/**
+      - apps/universal/src/lib/admin/**
+      - apps/universal/src/providers/**
       - apps/universal/tests/maestro/**
       - apps/universal/tests/native-ui-probe.tsx.txt
+      - apps/universal/tests/native-admin-fixture.ts
       - apps/universal/package.json
       - packages/config/**
+      - packages/ui/**
       - package.json
       - pnpm-lock.yaml
   pull_request:
@@ -19,10 +24,15 @@ on:
       - .github/workflows/mamoor-native-qualification.yml
       - apps/universal/src/lib/auth/**
       - apps/universal/src/components/auth/**
+      - apps/universal/src/components/admin/**
+      - apps/universal/src/lib/admin/**
+      - apps/universal/src/providers/**
       - apps/universal/tests/maestro/**
       - apps/universal/tests/native-ui-probe.tsx.txt
+      - apps/universal/tests/native-admin-fixture.ts
       - apps/universal/package.json
       - packages/config/**
+      - packages/ui/**
       - package.json
       - pnpm-lock.yaml
 
@@ -162,8 +172,11 @@ jobs:
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = b9e571523d66983d87551cabd5222060c303f634
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
+          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b15c11ff5c62102400665575b81f69e0a274c049
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = c441482099a82e7e835815890c2e2647398cf833
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -209,10 +222,24 @@ jobs:
           pnpm run typecheck
           pnpm --filter @mamoor/universal exec expo prebuild --platform android --no-install
           java -version
-          if ! (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight.log" 2>&1; then
-            cat "$work/gradle-preflight.log"
-            exit 1
-          fi
+          gradle_preflight_ok=0
+          for attempt in 1 2 3; do
+            if (cd apps/universal/android && timeout 240 ./gradlew help -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --info --stacktrace) >"$work/gradle-preflight-$attempt.log" 2>&1; then
+              gradle_preflight_ok=1
+              break
+            fi
+            if (( attempt == 3 )) || ! grep -Eq 'HTTP[^[:cntrl:]]*429|status code 429|429 Too Many Requests' "$work/gradle-preflight-$attempt.log"; then
+              for prior in $(seq 1 "$(( attempt - 1 ))"); do
+                grep -E 'HTTP[^[:cntrl:]]*429|status code 429|429 Too Many Requests' "$work/gradle-preflight-$prior.log" | head -n 3 || true
+              done
+              cat "$work/gradle-preflight-$attempt.log"
+              exit 1
+            fi
+            grep -E 'HTTP[^[:cntrl:]]*429|status code 429|429 Too Many Requests' "$work/gradle-preflight-$attempt.log" | head -n 3 || true
+            echo "ANDROID_GRADLE_PREFLIGHT_HTTP_429_RETRY attempt=$attempt"
+            sleep $(( attempt * 10 ))
+          done
+          test "$gradle_preflight_ok" = 1
           echo GRADLE_CONFIGURATION_PREFLIGHT_PASS
           (cd apps/universal/android && timeout 1500 ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --stacktrace)
           apk=apps/universal/android/app/build/outputs/apk/release/app-release.apk
@@ -399,7 +426,17 @@ jobs:
           test "$(timeout 10 "$adb" -s "$serial" shell pidof "$bundle" | tr -d '\r')" = "$fixture_pid"
           timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"
           echo ANDROID_FIXTURE_RESUME_ROUTE_PASS
-          timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
+          # Keep both cold starts on the preflight's explicit device and launcher.
+          # Fail closed if package reset, launch or foreground verification fails.
+          start_clean_fixture() {
+            timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
+            timeout 30 "$adb" -s "$serial" shell pm clear --user 0 "$bundle" | tr -d '\r' | grep -x Success
+            timeout 45 "$adb" -s "$serial" shell am start -W -n "$activity" | tr -d '\r' | grep -x 'Status: ok'
+            timeout 10 "$adb" -s "$serial" shell pidof "$bundle"
+            timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"
+            echo "ANDROID_CLEAN_LAUNCH_PASS $1"
+          }
+          start_clean_fixture auth
           if timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
             echo ANDROID_MAESTRO_EXIT_OK
           else
@@ -488,20 +525,55 @@ jobs:
           PY
           sha256sum "$report"
           echo ANDROID_MAESTRO_FLOW_PASS
+          admin_report="$RUNNER_TEMP/mamoor-android-admin-junit.xml"
+          start_clean_fixture admin
+          if timeout 420 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml; then
+            echo ANDROID_ADMIN_MAESTRO_EXIT_OK
+          else
+            status=$?
+            timeout 10 "$adb" -s "$serial" shell uiautomator dump /sdcard/mamoor-admin-diagnostic.xml >/dev/null 2>&1 || true
+            timeout 10 "$adb" -s "$serial" shell cat /sdcard/mamoor-admin-diagnostic.xml >"$work/admin-hierarchy.xml" || true
+            python3 - "$work/admin-hierarchy.xml" <<'ADMIN_LAYOUT_PY' || true
+          import sys, xml.etree.ElementTree as ET
+          for n in list(ET.parse(sys.argv[1]).getroot().iter('node'))[:120]:
+              values = [n.get(k, '')[:200] for k in ('resource-id', 'text', 'content-desc', 'bounds', 'enabled')]
+              if any(values[:3]): print('ADMIN_FIXTURE_LAYOUT', repr(values))
+          ADMIN_LAYOUT_PY
+            timeout 10 "$adb" -s "$serial" shell rm -f /sdcard/mamoor-admin-diagnostic.xml || true
+            timeout 10 "$adb" -s "$serial" exec-out screencap -p >"$RUNNER_TEMP/mamoor-android-admin-failure.png" || true
+            exit "$status"
+          fi
+          test -s "$admin_report"
+          python3 - "$admin_report" <<'ADMIN_JUNIT_PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter('testcase'))
+          assert len(cases) == 1
+          assert all(c.find(tag) is None for c in cases for tag in ('failure', 'error', 'skipped'))
+          assert all(int(suite.get(tag, '0')) == 0 for suite in root.iter('testsuite') for tag in ('failures', 'errors', 'skipped'))
+          ADMIN_JUNIT_PY
+          sha256sum "$admin_report"
+          echo ANDROID_ADMIN_MAESTRO_FLOW_PASS
       - name: Retain synthetic JUnit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mamoor-android-junit-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mamoor-android-junit.xml
+          path: |
+            ${{ runner.temp }}/mamoor-android-junit.xml
+            ${{ runner.temp }}/mamoor-android-admin-junit.xml
+            ${{ runner.temp }}/mamoor-android-admin-failure.png
           retention-days: 7
           if-no-files-found: warn
       - name: Remove temporary JUnit file
         if: always()
         shell: bash
         run: |
-          rm -f -- "$RUNNER_TEMP/mamoor-android-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-android-junit.xml" "$RUNNER_TEMP/mamoor-android-admin-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-android-junit.xml"
+          test ! -e "$RUNNER_TEMP/mamoor-android-admin-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-android-admin-failure.png"
+          test ! -e "$RUNNER_TEMP/mamoor-android-admin-failure.png"
           echo ANDROID_JUNIT_TEMP_REMOVED
 
   ios:
@@ -552,8 +624,11 @@ jobs:
           echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = b9e571523d66983d87551cabd5222060c303f634
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
+          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b15c11ff5c62102400665575b81f69e0a274c049
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = c441482099a82e7e835815890c2e2647398cf833
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -609,6 +684,8 @@ jobs:
           maestro="$work/maestro/bin/maestro"
           test "$("$maestro" --version)" = 2.13.0
           "$maestro" check-syntax apps/universal/tests/maestro/auth-ui.yaml
+          "$maestro" check-syntax apps/universal/tests/maestro/admin-ui.yaml
+          "$maestro" check-syntax apps/universal/tests/maestro/admin-dismiss-keyboard.yaml
           echo IOS_MAESTRO_PIN_VERIFIED
           python3 - "$bundle" <<'PY'
           import json,sys
@@ -616,6 +693,7 @@ jobs:
           p=Path('apps/universal/app.json')
           d=json.loads(p.read_text())
           d['expo']['ios']={**d['expo'].get('ios',{}),'bundleIdentifier':sys.argv[1]}
+          d['expo']['scheme'] = 'mamoor-wp008-probe'
           p.write_text(json.dumps(d))
           PY
           pnpm --filter @mamoor/universal exec expo prebuild --platform ios --no-install
@@ -743,18 +821,43 @@ jobs:
           print(f'IOS_MAESTRO_JUNIT_PASS cases={len(cases)}')
           PY
           echo IOS_MAESTRO_FLOW_PASS
+          admin_report="$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
+          if MAESTRO_DRIVER_STARTUP_TIMEOUT=180000 gtimeout 480 "$maestro" --device "$device" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml; then
+            echo IOS_ADMIN_MAESTRO_EXIT_OK
+          else
+            status=$?
+            gtimeout 15 xcrun simctl io "$device" screenshot "$RUNNER_TEMP/mamoor-ios-admin-failure.png" || true
+            exit "$status"
+          fi
+          test -s "$admin_report"
+          python3 - "$admin_report" <<'ADMIN_JUNIT_PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter('testcase'))
+          assert len(cases) == 1
+          assert all(c.find(tag) is None for c in cases for tag in ('failure', 'error', 'skipped'))
+          assert all(int(suite.get(tag, '0')) == 0 for suite in root.iter('testsuite') for tag in ('failures', 'errors', 'skipped'))
+          ADMIN_JUNIT_PY
+          shasum -a 256 "$admin_report"
+          echo IOS_ADMIN_MAESTRO_FLOW_PASS
       - name: Retain synthetic JUnit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mamoor-ios-junit-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mamoor-ios-junit.xml
+          path: |
+            ${{ runner.temp }}/mamoor-ios-junit.xml
+            ${{ runner.temp }}/mamoor-ios-admin-junit.xml
+            ${{ runner.temp }}/mamoor-ios-admin-failure.png
           retention-days: 7
           if-no-files-found: warn
       - name: Remove temporary JUnit file
         if: always()
         shell: bash
         run: |
-          rm -f -- "$RUNNER_TEMP/mamoor-ios-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-ios-junit.xml" "$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
           test ! -e "$RUNNER_TEMP/mamoor-ios-junit.xml"
+          test ! -e "$RUNNER_TEMP/mamoor-ios-admin-junit.xml"
+          rm -f -- "$RUNNER_TEMP/mamoor-ios-admin-failure.png"
+          test ! -e "$RUNNER_TEMP/mamoor-ios-admin-failure.png"
           echo IOS_JUNIT_TEMP_REMOVED

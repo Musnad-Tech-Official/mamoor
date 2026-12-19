@@ -15,7 +15,7 @@ function validEmail(value) {
   );
 }
 
-export function createAccountActions({ origin, makeClient }) {
+export function createAccountActions({ origin, makeClient, completeInvite }) {
   const redirectTo = checkedOrigin(origin) + '/auth/recovery';
   return Object.freeze({
     async requestRecovery(email) {
@@ -44,6 +44,7 @@ export function createAccountActions({ origin, makeClient }) {
       )
         return blocked();
       let auth;
+      let userId;
       let updated = false;
       let revoked = false;
       try {
@@ -63,6 +64,7 @@ export function createAccountActions({ origin, makeClient }) {
           user.id !== exchange.data.session.user?.id
         )
           return blocked();
+        userId = user.id;
         const result = await auth.updateUser({ password });
         updated = !result.error && result.data?.user?.id === user.id;
       } catch {
@@ -76,7 +78,16 @@ export function createAccountActions({ origin, makeClient }) {
           }
         }
       }
-      return updated && revoked ? complete() : blocked();
+      if (!updated || !revoked) return blocked();
+      if (purpose === 'invite' && completeInvite) {
+        try {
+          if ((await completeInvite({ userId, tokenHash })) !== true)
+            return blocked();
+        } catch {
+          return blocked();
+        }
+      }
+      return complete();
     },
   });
 }

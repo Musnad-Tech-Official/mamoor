@@ -1,6 +1,12 @@
 import { APP_NAME, APP_NAME_AR } from '@mamoor/config';
 import { control, fontFamily, radii, spacing, typeScale } from '@mamoor/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   AppState,
   Platform,
@@ -19,7 +25,11 @@ import type {
 } from '../../lib/auth/controller';
 import { createIdentityLifecycle } from '../../lib/auth/lifecycle';
 import type { AuthCallback } from '../../lib/auth/callback';
-import type { AuthorizationTransport } from '../../lib/auth/authorization';
+import type {
+  AuthorizationContext,
+  AuthorizationTransport,
+} from '../../lib/auth/authorization';
+import type { AdminTransport } from '../../lib/admin/contracts';
 import { AuthorizationContexts } from './AuthorizationContexts';
 import type {
   AuthScreenActions,
@@ -27,6 +37,7 @@ import type {
   MfaEnrollment,
 } from '../../lib/auth/actions';
 import { useFontStatus } from '../../providers/FontProvider';
+import { useLocale } from '../../providers/LocaleProvider';
 import { useTheme } from '../../providers/ThemeProvider';
 
 type Identity = ReturnType<typeof createIdentityController>;
@@ -108,18 +119,29 @@ export function AuthScreen({
   actions,
   initialCallback,
   authorization,
+  renderAdmin,
 }: {
   identity: Identity;
   actions?: AuthScreenActions;
   initialCallback?: AuthCallback | null;
   authorization?: AuthorizationTransport;
+  renderAdmin?: (props: {
+    context: AuthorizationContext;
+    transport: AdminTransport;
+    onSwitch: () => void;
+    onSignOut: () => void;
+    onContextsChanged: () => void;
+  }) => ReactNode;
 }) {
   const { colors } = useTheme();
   const fontStatus = useFontStatus();
   const { height } = useWindowDimensions();
-  const compactAndroid = Platform.OS === 'android' && height < 700;
-  const [language, setLanguage] = useState<'ar' | 'en'>('ar');
+  const compactNative = Platform.OS !== 'web' && height < 700;
+  const { locale: language, setLocale: setLanguage } = useLocale();
   const [state, setState] = useState<IdentityState>({ kind: 'blocked' });
+  const [adminContext, setAdminContext] = useState<AuthorizationContext | null>(
+    null,
+  );
   const [mode, setMode] = useState<Mode>(
     initialCallback?.purpose === 'invite'
       ? 'activate'
@@ -154,6 +176,7 @@ export function AuthScreen({
     setEnrollment(null);
     setFactorId('');
     setMessage(null);
+    setAdminContext(null);
   }, []);
 
   const retire = useCallback(() => {
@@ -194,6 +217,29 @@ export function AuthScreen({
       life.current = null;
     };
   }, [identity, invalidate, retire]);
+
+  useEffect(() => {
+    if (!adminContext || !authorization) return;
+    let current = true;
+    let checking = false;
+    const timer = setInterval(() => {
+      if (checking) return;
+      checking = true;
+      void authorization
+        .validate(adminContext.id)
+        .catch(() => false)
+        .then((allowed) => {
+          if (current && !allowed) setAdminContext(null);
+        })
+        .finally(() => {
+          checking = false;
+        });
+    }, 30000);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [adminContext, authorization]);
 
   function navigate(next: Mode) {
     invalidate();
@@ -401,20 +447,61 @@ export function AuthScreen({
   const form = state.kind === 'signed-out' || (verified && mode === 'mfa');
   const selectingContext = verified && mode === 'contexts' && authorization;
 
+  if (selectingContext && adminContext && authorization.admin && renderAdmin) {
+    const selected = adminContext;
+    const dispatch = authorization.admin;
+    const clear = () =>
+      setAdminContext((current) => (current === selected ? null : current));
+    const recheck = async () => {
+      if (!(await authorization.validate(selected.id).catch(() => false)))
+        clear();
+    };
+    return renderAdmin({
+      context: selected,
+      onSwitch: clear,
+      onSignOut: logout,
+      onContextsChanged: () => void recheck(),
+      transport: async (request) => {
+        const result = await dispatch(request);
+        if (
+          result.kind === 'error' &&
+          (result.code === 'unauthorized' ||
+            (result.code === 'forbidden' &&
+              !(await authorization.validate(selected.id).catch(() => false))))
+        ) {
+          clear();
+        }
+        return result;
+      },
+    });
+  }
+
+  const feedback = message && (
+    <Text
+      testID="auth-message"
+      accessibilityLiveRegion="polite"
+      style={[styles.body, { color: colors.text, textAlign: align }]}
+    >
+      {text[message]}
+    </Text>
+  );
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <ScrollView
+        style={styles.viewport}
+        automaticallyAdjustKeyboardInsets
         keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.scroll,
-          compactAndroid && styles.scrollCompact,
+          compactNative && styles.scrollCompact,
         ]}
       >
         <View
           style={[
             styles.panel,
-            compactAndroid && styles.panelCompact,
+            compactNative && styles.panelCompact,
             { backgroundColor: colors.surface },
           ]}
         >
@@ -489,6 +576,11 @@ export function AuthScreen({
               <AuthorizationContexts
                 language={language}
                 transport={authorization}
+                onSelection={
+                  authorization.admin && renderAdmin
+                    ? setAdminContext
+                    : undefined
+                }
               />
               {action('auth-contexts-back', text.back, () => navigate('login'))}
             </>
@@ -596,6 +688,7 @@ export function AuthScreen({
               )}
               {mode === 'login' ? (
                 <>
+                  {feedback}
                   {action(
                     'auth-forgot',
                     text.forgot,
@@ -620,15 +713,7 @@ export function AuthScreen({
               )}
             </>
           )}
-          {message && (
-            <Text
-              testID="auth-message"
-              accessibilityLiveRegion="polite"
-              style={[styles.body, { color: colors.text, textAlign: align }]}
-            >
-              {text[message]}
-            </Text>
-          )}
+          {!(form && mode === 'login') && feedback}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -637,13 +722,14 @@ export function AuthScreen({
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
+  viewport: { flex: 1, minHeight: 0 },
   scroll: {
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
     padding: spacing[4],
   },
-  scrollCompact: { justifyContent: 'flex-start', paddingVertical: spacing[2] },
+  scrollCompact: { justifyContent: 'flex-start', paddingVertical: spacing[0] },
   panel: {
     width: '100%',
     maxWidth: 480,
@@ -651,7 +737,7 @@ const styles = StyleSheet.create({
     padding: spacing[4],
     gap: spacing[3],
   },
-  panelCompact: { paddingVertical: spacing[2], gap: spacing[2] },
+  panelCompact: { paddingVertical: spacing[0], gap: spacing[0] },
   language: {
     minHeight: control.touchTarget,
     textAlign: 'center',

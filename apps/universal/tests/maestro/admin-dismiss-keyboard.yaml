@@ -1,0 +1,38 @@
+appId: ${APP_ID}
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # A multiline reason accepts Return as text. Drag the shell from
+      # above the keyboard instead so the actual draft remains unchanged.
+      - runFlow:
+          when:
+            true: ${FIELD_ID == 'mosque-form-reason'}
+          commands:
+            - swipe:
+                start: 3%, 35%
+                end: 3%, 65%
+      - runFlow:
+          when:
+            true: ${FIELD_ID != 'mosque-form-reason'}
+          commands:
+            - pressKey: Enter
+      - waitForAnimationToEnd
+      - scrollUntilVisible:
+          element:
+            text: '^Platform administration$'
+          direction: UP
+          timeout: 12000
+          visibilityPercentage: 100
+      - scrollUntilVisible:
+          element:
+            id: ${FIELD_ID}
+          direction: DOWN
+          timeout: 12000
+          visibilityPercentage: 100

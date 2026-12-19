@@ -7,7 +7,7 @@ const tokenHash = 'x'.repeat(64);
 const password = 'example-password';
 const user = { id: uid, is_anonymous: false };
 
-function fixture(overrides = {}) {
+function fixture(overrides = {}, completeInvite) {
   const calls = [];
   const defaults = {
     async resetPasswordForEmail(email, options) {
@@ -37,9 +37,38 @@ function fixture(overrides = {}) {
   const actions = createAccountActions({
     origin: 'https://example.test',
     makeClient: () => ({ auth: { ...defaults, ...overrides } }),
+    completeInvite,
   });
   return { actions, calls };
 }
+
+test('binds only a securely consumed invitation after global revocation', async () => {
+  const f = fixture({}, async (proof) => {
+    assert.deepEqual(proof, { userId: uid, tokenHash });
+    assert.deepEqual(f.calls.at(-1), ['logout', { scope: 'global' }]);
+    return false;
+  });
+  assert.deepEqual(
+    await f.actions.consume({ purpose: 'invite', tokenHash, password }),
+    { kind: 'blocked' },
+  );
+  assert.deepEqual(
+    await f.actions.consume({ purpose: 'recovery', tokenHash, password }),
+    { kind: 'password-updated' },
+  );
+  const unrevoked = fixture(
+    {
+      async signOut() {
+        return { error: new Error('not revoked') };
+      },
+    },
+    () => assert.fail('unrevoked proof must not be completed'),
+  );
+  assert.deepEqual(
+    await unrevoked.actions.consume({ purpose: 'invite', tokenHash, password }),
+    { kind: 'blocked' },
+  );
+});
 
 test('recovery request uses fixed callback and does not reveal existence', async () => {
   const f = fixture();
