@@ -23,6 +23,7 @@ appId: ${APP_ID}
       id: mosques-open
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosques-open
 - scrollUntilVisible:
@@ -30,11 +31,13 @@ appId: ${APP_ID}
       text: '^No mosques match these filters\.$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - scrollUntilVisible:
     element:
       id: mosque-create
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-create
 - scrollUntilVisible:
@@ -42,30 +45,58 @@ appId: ${APP_ID}
       id: mosque-form-name
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-name
 - inputText: 'Device Test Mosque'
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- assertVisible:
+    id: mosque-form-name
+    text: '^Device Test Mosque$'
 - scrollUntilVisible:
     element:
       id: mosque-form-country
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-country
 - inputText: 'SA'
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- assertVisible:
+    id: mosque-form-country
+    text: '^SA$'
 - scrollUntilVisible:
     element:
       id: mosque-form-city
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-city
 - inputText: 'Riyadh'
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- assertVisible:
+    id: mosque-form-city
+    text: '^Riyadh$'
 - scrollUntilVisible:
     element:
       id: mosque-form-timeZone
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-timeZone
 - inputText: 'Asia/Riyadh'
@@ -74,18 +105,28 @@ appId: ${APP_ID}
       platform: Android
     commands:
       - hideKeyboard
+- assertVisible:
+    id: mosque-form-timeZone
+    text: '^Asia/Riyadh$'
 - scrollUntilVisible:
     element:
       id: mosque-form-submit
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-submit
+# Observe the form transition before scrolling away from any validation error.
+- extendedWaitUntil:
+    notVisible:
+      id: mosque-form-submit
+    timeout: 12000
 - scrollUntilVisible:
     element:
       text: '^Mosque created\.$'
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - assertVisible:
     text: '^Pending$'
 
@@ -95,6 +136,7 @@ appId: ${APP_ID}
       id: mosque-settings
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-settings
 - scrollUntilVisible:
@@ -102,6 +144,7 @@ appId: ${APP_ID}
       id: mosque-form-timeZone
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-timeZone
 - eraseText: 11
@@ -111,11 +154,15 @@ appId: ${APP_ID}
       platform: Android
     commands:
       - hideKeyboard
+- assertVisible:
+    id: mosque-form-timeZone
+    text: '^Asia/Dubai$'
 - scrollUntilVisible:
     element:
       id: mosque-form-submit
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-submit
 - scrollUntilVisible:
@@ -123,11 +170,13 @@ appId: ${APP_ID}
       text: '^Changes saved\.$'
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - scrollUntilVisible:
     element:
       text: '^Time zone Asia/Dubai$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 
 # The platform view blocks activation before an administrator is assigned.
 - scrollUntilVisible:
@@ -135,6 +184,7 @@ appId: ${APP_ID}
       id: mosque-transition-active
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - assertVisible:
     id: mosque-transition-active
     enabled: false
@@ -143,6 +193,7 @@ appId: ${APP_ID}
       id: mosque-invite
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-invite
 - scrollUntilVisible:
@@ -150,14 +201,24 @@ appId: ${APP_ID}
       id: mosque-form-email
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-email
 - inputText: 'first-admin@example.test'
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- assertVisible:
+    id: mosque-form-email
+    text: '^first-admin@example\.test$'
 - scrollUntilVisible:
     element:
       id: mosque-form-reason
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-reason
 - inputText: 'Device invitation'
@@ -166,11 +227,15 @@ appId: ${APP_ID}
       platform: Android
     commands:
       - hideKeyboard
+- assertVisible:
+    id: mosque-form-reason
+    text: '^Device invitation$'
 - scrollUntilVisible:
     element:
       id: mosque-form-submit
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-submit
 - scrollUntilVisible:
@@ -178,6 +243,7 @@ appId: ${APP_ID}
       id: dialog-cancel
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: dialog-cancel
 - assertNotVisible:
@@ -187,6 +253,7 @@ appId: ${APP_ID}
       id: mosque-form-submit
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-submit
 - scrollUntilVisible:
@@ -194,6 +261,7 @@ appId: ${APP_ID}
       text: '^Confirm$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     text: '^Confirm$'
 - scrollUntilVisible:
@@ -201,16 +269,19 @@ appId: ${APP_ID}
       text: '^The invitation request was accepted\.$'
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - scrollUntilVisible:
     element:
       text: '^Invitation delivered\. Waiting for secure account activation\.$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - scrollUntilVisible:
     element:
       id: mosque-refresh-invitation
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-refresh-invitation
 - scrollUntilVisible:
@@ -218,6 +289,7 @@ appId: ${APP_ID}
       id: mosque-assign
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-assign
 
@@ -227,6 +299,7 @@ appId: ${APP_ID}
       id: mosque-form-subjectId
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-subjectId
 - scrollUntilVisible:
@@ -234,6 +307,7 @@ appId: ${APP_ID}
       text: '^first-admin@example\.test$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     text: '^first-admin@example\.test$'
 - scrollUntilVisible:
@@ -241,6 +315,7 @@ appId: ${APP_ID}
       id: mosque-form-reason
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-reason
 - inputText: 'Device assignment'
@@ -249,11 +324,15 @@ appId: ${APP_ID}
       platform: Android
     commands:
       - hideKeyboard
+- assertVisible:
+    id: mosque-form-reason
+    text: '^Device assignment$'
 - scrollUntilVisible:
     element:
       id: mosque-form-submit
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-submit
 - scrollUntilVisible:
@@ -261,6 +340,7 @@ appId: ${APP_ID}
       text: '^Confirm$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     text: '^Confirm$'
 - scrollUntilVisible:
@@ -268,11 +348,13 @@ appId: ${APP_ID}
       text: '^Administrator assignment confirmed\.$'
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - scrollUntilVisible:
     element:
       id: mosque-transition-active
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - assertVisible:
     id: mosque-transition-active
     enabled: true
@@ -283,6 +365,7 @@ appId: ${APP_ID}
       id: mosque-form-reason
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-reason
 - inputText: 'Device activation'
@@ -291,11 +374,15 @@ appId: ${APP_ID}
       platform: Android
     commands:
       - hideKeyboard
+- assertVisible:
+    id: mosque-form-reason
+    text: '^Device activation$'
 - scrollUntilVisible:
     element:
       id: mosque-form-submit
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     id: mosque-form-submit
 - scrollUntilVisible:
@@ -303,6 +390,7 @@ appId: ${APP_ID}
       text: '^Confirm$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     text: '^Confirm$'
 - scrollUntilVisible:
@@ -310,6 +398,7 @@ appId: ${APP_ID}
       text: '^Mosque lifecycle status updated\.$'
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - assertVisible:
     text: '^Active$'
 
@@ -319,6 +408,7 @@ appId: ${APP_ID}
       text: '^Change mosque or role$'
     direction: UP
     timeout: 12000
+    visibilityPercentage: 100
 - tapOn:
     text: '^Change mosque or role$'
 - assertVisible:
@@ -328,16 +418,19 @@ appId: ${APP_ID}
       text: '^Selected mosque$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - scrollUntilVisible:
     element:
       text: '^Time zone Asia/Dubai$'
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - scrollUntilVisible:
     element:
       id: mosque-settings
     direction: DOWN
     timeout: 12000
+    visibilityPercentage: 100
 - assertNotVisible:
     id: mosque-transition-active
 - assertNotVisible:

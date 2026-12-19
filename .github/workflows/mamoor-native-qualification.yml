@@ -175,7 +175,7 @@ jobs:
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 2bd7e15f388c5602e92914028945f2a8ceec2867
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 83ec6277850c957b0316b3812ad83f9954665251
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b16d41a80e6f271fcfcdf5f073c499b1b03d6f4d
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -615,7 +615,7 @@ jobs:
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 2bd7e15f388c5602e92914028945f2a8ceec2867
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 83ec6277850c957b0316b3812ad83f9954665251
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b16d41a80e6f271fcfcdf5f073c499b1b03d6f4d
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
