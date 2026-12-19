@@ -1,0 +1,25 @@
+appId: ${APP_ID}
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - scrollUntilVisible:
+          element:
+            text: '^Platform administration$'
+          direction: UP
+          timeout: 12000
+          visibilityPercentage: 100
+      - tapOn:
+          text: '^Platform administration$'
+      - scrollUntilVisible:
+          element:
+            id: ${FIELD_ID}
+          direction: DOWN
+          timeout: 12000
+          visibilityPercentage: 100

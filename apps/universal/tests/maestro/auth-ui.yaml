@@ -4,9 +4,10 @@
 # Scroll by stable IDs before positive assertions/actions, preserving all checks.
 appId: ${APP_ID}
 ---
-# Retry only a failed clean launch, before any scenario interaction.
-- retry:
-    maxRetries: 1
+# Android requires the workflow's checked ADB clear and cold start.
+- runFlow:
+    when:
+      platform: iOS
     commands:
       - launchApp:
           clearState: true

@@ -1,10 +1,13 @@
 # Disposable native presentation flow with scoped synthetic replies.
+# iOS can report fields behind the keyboard as visible. Dismiss via the
+# noninteractive shell heading, then reacquire and verify the edited field.
 # The versioned auth and database checks run separately.
 appId: ${APP_ID}
 ---
-# Retry only a failed clean launch, before any scenario interaction.
-- retry:
-    maxRetries: 1
+# Android requires the workflow's checked ADB clear and cold start.
+- runFlow:
+    when:
+      platform: iOS
     commands:
       - launchApp:
           clearState: true
@@ -50,10 +53,9 @@ appId: ${APP_ID}
     id: mosque-form-name
 - inputText: 'Device Test Mosque'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-name
 - assertVisible:
     id: mosque-form-name
     text: '^Device Test Mosque$'
@@ -67,10 +69,9 @@ appId: ${APP_ID}
     id: mosque-form-country
 - inputText: 'SA'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-country
 - assertVisible:
     id: mosque-form-country
     text: '^SA$'
@@ -84,10 +85,9 @@ appId: ${APP_ID}
     id: mosque-form-city
 - inputText: 'Riyadh'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-city
 - assertVisible:
     id: mosque-form-city
     text: '^Riyadh$'
@@ -101,10 +101,9 @@ appId: ${APP_ID}
     id: mosque-form-timeZone
 - inputText: 'Asia/Riyadh'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-timeZone
 - assertVisible:
     id: mosque-form-timeZone
     text: '^Asia/Riyadh$'
@@ -150,10 +149,9 @@ appId: ${APP_ID}
 - eraseText: 11
 - inputText: 'Asia/Dubai'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-timeZone
 - assertVisible:
     id: mosque-form-timeZone
     text: '^Asia/Dubai$'
@@ -206,10 +204,9 @@ appId: ${APP_ID}
     id: mosque-form-email
 - inputText: 'first-admin@example.test'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-email
 - assertVisible:
     id: mosque-form-email
     text: '^first-admin@example\.test$'
@@ -223,10 +220,9 @@ appId: ${APP_ID}
     id: mosque-form-reason
 - inputText: 'Device invitation'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-reason
 - assertVisible:
     id: mosque-form-reason
     text: '^Device invitation$'
@@ -320,10 +316,9 @@ appId: ${APP_ID}
     id: mosque-form-reason
 - inputText: 'Device assignment'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-reason
 - assertVisible:
     id: mosque-form-reason
     text: '^Device assignment$'
@@ -370,10 +365,9 @@ appId: ${APP_ID}
     id: mosque-form-reason
 - inputText: 'Device activation'
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-reason
 - assertVisible:
     id: mosque-form-reason
     text: '^Device activation$'

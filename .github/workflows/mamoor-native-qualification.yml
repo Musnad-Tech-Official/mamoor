@@ -172,10 +172,11 @@ jobs:
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 2bd7e15f388c5602e92914028945f2a8ceec2867
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b16d41a80e6f271fcfcdf5f073c499b1b03d6f4d
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = a75ed1c9fffbd5763c1527d9b7c00ec4bbbb4f1a
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = 9579115bbb102ea7967a35610530a38474b0102a
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -425,7 +426,17 @@ jobs:
           test "$(timeout 10 "$adb" -s "$serial" shell pidof "$bundle" | tr -d '\r')" = "$fixture_pid"
           timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"
           echo ANDROID_FIXTURE_RESUME_ROUTE_PASS
-          timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
+          # Keep both cold starts on the preflight's explicit device and launcher.
+          # Fail closed if package reset, launch or foreground verification fails.
+          start_clean_fixture() {
+            timeout 15 "$adb" -s "$serial" shell am force-stop "$bundle"
+            timeout 30 "$adb" -s "$serial" shell pm clear --user 0 "$bundle" | tr -d '\r' | grep -x Success
+            timeout 45 "$adb" -s "$serial" shell am start -W -n "$activity" | tr -d '\r' | grep -x 'Status: ok'
+            timeout 10 "$adb" -s "$serial" shell pidof "$bundle"
+            timeout 10 "$adb" -s "$serial" shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -F "$bundle/"
+            echo "ANDROID_CLEAN_LAUNCH_PASS $1"
+          }
+          start_clean_fixture auth
           if timeout 600 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$report" --debug-output "$work/debug" --test-output-dir "$work/output" apps/universal/tests/maestro/auth-ui.yaml; then
             echo ANDROID_MAESTRO_EXIT_OK
           else
@@ -515,6 +526,7 @@ jobs:
           sha256sum "$report"
           echo ANDROID_MAESTRO_FLOW_PASS
           admin_report="$RUNNER_TEMP/mamoor-android-admin-junit.xml"
+          start_clean_fixture admin
           if timeout 420 "$maestro" --device "$serial" test -e "APP_ID=$bundle" --format junit --output "$admin_report" --debug-output "$work/admin-debug" --test-output-dir "$work/admin-output" apps/universal/tests/maestro/admin-ui.yaml; then
             echo ANDROID_ADMIN_MAESTRO_EXIT_OK
           else
@@ -612,10 +624,11 @@ jobs:
           echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 2bd7e15f388c5602e92914028945f2a8ceec2867
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b16d41a80e6f271fcfcdf5f073c499b1b03d6f4d
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = a75ed1c9fffbd5763c1527d9b7c00ec4bbbb4f1a
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = 9579115bbb102ea7967a35610530a38474b0102a
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
@@ -672,6 +685,7 @@ jobs:
           test "$("$maestro" --version)" = 2.13.0
           "$maestro" check-syntax apps/universal/tests/maestro/auth-ui.yaml
           "$maestro" check-syntax apps/universal/tests/maestro/admin-ui.yaml
+          "$maestro" check-syntax apps/universal/tests/maestro/admin-dismiss-keyboard.yaml
           echo IOS_MAESTRO_PIN_VERIFIED
           python3 - "$bundle" <<'PY'
           import json,sys
