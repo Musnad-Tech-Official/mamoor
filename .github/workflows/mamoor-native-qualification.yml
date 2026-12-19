@@ -172,10 +172,10 @@ jobs:
           printf 'revision=%s runner=%s\n' "$GITHUB_SHA" "$RUNNER_OS"
           cd "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 7e2ec23925144ce364fdab1dbc7050013d8c933a
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 2bd7e15f388c5602e92914028945f2a8ceec2867
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 7673abf14bbca4a6235d02ecbadf1da9cfbcfe86
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 83ec6277850c957b0316b3812ad83f9954665251
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
           test ! -e apps/universal/android
@@ -612,10 +612,10 @@ jobs:
           echo IOS_BUILD_TOOLS_PREFLIGHT_PASS
           trap - ERR
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 34626f410ab889ae9491f9d1b2d51e174706d7ac
-          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 7e2ec23925144ce364fdab1dbc7050013d8c933a
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = 2bd7e15f388c5602e92914028945f2a8ceec2867
+          test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
           test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 7673abf14bbca4a6235d02ecbadf1da9cfbcfe86
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 83ec6277850c957b0316b3812ad83f9954665251
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY

@@ -1,5 +1,5 @@
 // Disposable device UI fixture. Never attach this to an application release.
-import { View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@mamoor/ui/components';
 import { useEffect, useState } from 'react';
 import {
@@ -127,17 +127,17 @@ export default function NativeUiProbe() {
   if (administration)
     return <NativeAdminProbe onSignOut={() => setAdministration(false)} />;
   return (
-    <View style={{ flex: 1 }}>
-      <Button
-        testID="fixture-open-admin"
-        label="Open administration fixture"
-        onPress={() => setAdministration(true)}
-      />
+    <SafeAreaView edges={['bottom', 'left', 'right']} style={{ flex: 1 }}>
       <AuthScreen
         identity={identity}
         actions={actions}
         authorization={authorization}
       />
-    </View>
+      <Button
+        testID="fixture-open-admin"
+        label="Open administration fixture"
+        onPress={() => setAdministration(true)}
+      />
+    </SafeAreaView>
   );
 }

@@ -136,7 +136,7 @@ export function AuthScreen({
   const { colors } = useTheme();
   const fontStatus = useFontStatus();
   const { height } = useWindowDimensions();
-  const compactAndroid = Platform.OS === 'android' && height < 700;
+  const compactNative = Platform.OS !== 'web' && height < 700;
   const { locale: language, setLocale: setLanguage } = useLocale();
   const [state, setState] = useState<IdentityState>({ kind: 'blocked' });
   const [adminContext, setAdminContext] = useState<AuthorizationContext | null>(
@@ -476,20 +476,32 @@ export function AuthScreen({
     });
   }
 
+  const feedback = message && (
+    <Text
+      testID="auth-message"
+      accessibilityLiveRegion="polite"
+      style={[styles.body, { color: colors.text, textAlign: align }]}
+    >
+      {text[message]}
+    </Text>
+  );
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <ScrollView
+        style={styles.viewport}
+        automaticallyAdjustKeyboardInsets
         keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.scroll,
-          compactAndroid && styles.scrollCompact,
+          compactNative && styles.scrollCompact,
         ]}
       >
         <View
           style={[
             styles.panel,
-            compactAndroid && styles.panelCompact,
+            compactNative && styles.panelCompact,
             { backgroundColor: colors.surface },
           ]}
         >
@@ -676,6 +688,7 @@ export function AuthScreen({
               )}
               {mode === 'login' ? (
                 <>
+                  {feedback}
                   {action(
                     'auth-forgot',
                     text.forgot,
@@ -700,15 +713,7 @@ export function AuthScreen({
               )}
             </>
           )}
-          {message && (
-            <Text
-              testID="auth-message"
-              accessibilityLiveRegion="polite"
-              style={[styles.body, { color: colors.text, textAlign: align }]}
-            >
-              {text[message]}
-            </Text>
-          )}
+          {!(form && mode === 'login') && feedback}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -717,13 +722,14 @@ export function AuthScreen({
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
+  viewport: { flex: 1, minHeight: 0 },
   scroll: {
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
     padding: spacing[4],
   },
-  scrollCompact: { justifyContent: 'flex-start', paddingVertical: spacing[2] },
+  scrollCompact: { justifyContent: 'flex-start', paddingVertical: spacing[0] },
   panel: {
     width: '100%',
     maxWidth: 480,
@@ -731,7 +737,7 @@ const styles = StyleSheet.create({
     padding: spacing[4],
     gap: spacing[3],
   },
-  panelCompact: { paddingVertical: spacing[2], gap: spacing[2] },
+  panelCompact: { paddingVertical: spacing[0], gap: spacing[0] },
   language: {
     minHeight: control.touchTarget,
     textAlign: 'center',

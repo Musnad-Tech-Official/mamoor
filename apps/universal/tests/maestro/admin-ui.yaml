@@ -2,8 +2,12 @@
 # The versioned auth and database checks run separately.
 appId: ${APP_ID}
 ---
-- launchApp:
-    clearState: true
+# Retry only a failed clean launch, before any scenario interaction.
+- retry:
+    maxRetries: 1
+    commands:
+      - launchApp:
+          clearState: true
 - extendedWaitUntil:
     visible:
       id: auth-heading
