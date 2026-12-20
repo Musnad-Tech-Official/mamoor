@@ -114,7 +114,7 @@ try {
   }
   const visible = (text) =>
     until(text, () =>
-      evaluate((text) => document.body.innerText.includes(text), text),
+      evaluate((text) => document.body?.innerText.includes(text), text),
     );
   const click = (label) =>
     until(label, () =>
@@ -289,7 +289,7 @@ try {
   await click('Platform context');
   await click('Manage mosques');
   // Cross the compact breakpoint in both directions while keeping the list.
-  for (const width of [1280, 767, 768, 375]) {
+  for (const width of [1280, 600, 767, 768, 375]) {
     await viewport(width);
     await until('mosque results at ' + width, () =>
       evaluate((width) => {

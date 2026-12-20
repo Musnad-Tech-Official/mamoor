@@ -240,7 +240,7 @@ export function DataTable<Row>({
   const { fontScale, width } = useWindowDimensions();
   const stacked =
     Platform.OS !== 'web' ||
-    width / fontScale < Math.max(600, columns.length * 145);
+    width / fontScale < Math.max(768, columns.length * 145);
 
   const renderCell = (column: TableColumn<Row>, row: Row) => {
     const content = column.render(row);
