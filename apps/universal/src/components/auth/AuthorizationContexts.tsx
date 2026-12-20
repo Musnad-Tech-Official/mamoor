@@ -45,9 +45,11 @@ const copy = {
 export function AuthorizationContexts({
   language,
   transport,
+  onSelection,
 }: {
   language: 'ar' | 'en';
   transport: AuthorizationTransport;
+  onSelection?: (context: AuthorizationContext) => void;
 }) {
   const { colors } = useTheme();
   const text = copy[language];
@@ -65,6 +67,7 @@ export function AuthorizationContexts({
           if (!current) return;
           setSelected(allowed ? requested : null);
           setState(allowed ? 'ready' : 'denied');
+          if (allowed) onSelection?.(requested);
         } else {
           const options = await transport.contexts();
           if (!current) return;
@@ -79,7 +82,7 @@ export function AuthorizationContexts({
     return () => {
       current = false;
     };
-  }, [transport, requested]);
+  }, [transport, requested, onSelection]);
 
   function select(context: AuthorizationContext | null) {
     setState('loading');

@@ -1,7 +1,10 @@
+/* global URL:readonly */
 import {
   actionResponse,
   clearSessionCookie,
+  createAdminHttpBoundary,
   createHttpBoundary,
+  createNativeAdminHttpBoundary,
   identityResponse,
   newSessionId,
   privateResponse,
@@ -36,9 +39,14 @@ export function createSessionService({
   accountActions,
   assurance,
   authorization,
+  admin,
   now = Date.now,
 }) {
   const parse = createHttpBoundary(origin);
+  const parseAdmin = createAdminHttpBoundary(origin);
+  const parseNativeAdmin = createNativeAdminHttpBoundary(origin);
+  const adminDenied = () =>
+    privateResponse({ kind: 'error', code: 'unauthorized' }, 401);
 
   function time() {
     const value = now();
@@ -242,6 +250,27 @@ export function createSessionService({
 
   return async function handle(request) {
     try {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/admin/v1/operation') {
+        if (!admin || !authorization) return adminDenied();
+        const submission = await parseAdmin(request);
+        if (!submission) return adminDenied();
+        return await store.transact(submission.id, async (record) => {
+          const refreshed = await restore(record);
+          const next = refreshed.next;
+          if (!next || next.blocked) return { next, reply: adminDenied() };
+          const reply = await admin(next.session, submission.input);
+          if (time() >= Math.min(next.absoluteUntil, next.idleUntil))
+            return retire(next);
+          return { next, reply };
+        });
+      }
+      if (pathname === '/admin/v1/native-operation') {
+        if (!admin || !authorization) return adminDenied();
+        const { session, input } = await parseNativeAdmin(request);
+        if (!(await authorization.eligible(session))) return adminDenied();
+        return await admin(session, input);
+      }
       const input = await parse(request);
       if (input.action === 'sign-in') return await signIn(input);
       if (input.action === 'recovery-request')

@@ -1,3 +1,4 @@
+import { createWebAdminTransport } from '../admin/transport';
 import {
   isContextId,
   readAuthorizationContexts,
@@ -11,6 +12,7 @@ export function createWebAuthorizationTransport(
 ): AuthorizationTransport {
   const call = createWebRequest(origin, fetcher);
   return Object.freeze({
+    admin: createWebAdminTransport(origin, fetcher),
     async contexts() {
       const fields = await call('contexts');
       return fields?.kind === 'contexts'

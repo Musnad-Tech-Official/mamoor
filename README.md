@@ -55,7 +55,7 @@ The `MATI - isolated Auth lifecycle` workflow runs actual Supabase Auth and Post
 
 ## Engineering workflow
 
-Read [AGENTS.md](AGENTS.md) before making changes. ACES V4 applies only after verified project compatibility and scoped authorization; use project-native tests and risk-appropriate review. [Project references](.aces/PROJECT_REFERENCE.md) and the [baseline manifest](.aces/BASELINE_MANIFEST.json) identify approved engineering references; authoritative specifications and approvals remain in the restricted documentation workspace.
+Read [AGENTS.md](AGENTS.md) before making changes. Use the supplied task contract, project-native tests and risk-appropriate verification. Authoritative specifications and approvals remain in the restricted documentation workspace.
 
 Use synthetic data only during development. Work on an authorized task branch and open a pull request. Do not push directly to main, disclose secrets, or deploy without separate authorization.
 

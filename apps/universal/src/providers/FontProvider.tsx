@@ -11,13 +11,8 @@ import {
 } from '@expo-google-fonts/tajawal';
 import { type FontStatus, resolveFontStatus } from '@mamoor/ui';
 import { useFonts } from 'expo-font';
-import {
-  createContext,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useState,
-} from 'react';
+import { UiFontProvider, useUiFontStatus } from '@mamoor/ui/components';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
 const assets = {
@@ -29,8 +24,6 @@ const assets = {
   Tajawal_500Medium,
   Tajawal_700Bold,
 };
-
-const FontContext = createContext<FontStatus>('loading');
 
 export function FontProvider({ children }: { children: ReactNode }) {
   const [loaded, error] = useFonts(assets);
@@ -67,9 +60,9 @@ export function FontProvider({ children }: { children: ReactNode }) {
     Platform.OS === 'web' && !error
       ? webStatus
       : resolveFontStatus(loaded, error);
-  return <FontContext.Provider value={status}>{children}</FontContext.Provider>;
+  return <UiFontProvider status={status}>{children}</UiFontProvider>;
 }
 
 export function useFontStatus(): FontStatus {
-  return useContext(FontContext);
+  return useUiFontStatus();
 }

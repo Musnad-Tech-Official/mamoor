@@ -4,19 +4,20 @@
 # Scroll by stable IDs before positive assertions/actions, preserving all checks.
 appId: ${APP_ID}
 ---
-- launchApp:
-    clearState: true
-
-# Arabic default and bilingual navigation
+# Android requires the workflow's checked ADB clear and cold start.
 - runFlow:
     when:
       platform: iOS
     commands:
-      - extendedWaitUntil:
-          visible:
-            id: auth-heading
-            text: '^تسجيل الدخول$'
-          timeout: 60000
+      - launchApp:
+          clearState: true
+
+# Arabic default and bilingual navigation
+- extendedWaitUntil:
+    visible:
+      id: auth-heading
+      text: '^تسجيل الدخول$'
+    timeout: 60000
 - scrollUntilVisible:
     element:
       id: auth-heading
