@@ -118,28 +118,38 @@ export async function verifyTask046Concurrency({
       '1',
     );
 
-    const blocker = client();
-    blocker.p.stdin.write(
-      `BEGIN; UPDATE mamoor_authz.admin_write_guard SET singleton=true WHERE singleton; SELECT 'TASK046_LOCK_HELD';\n`,
-    );
-    await until(() => blocker.output().includes('TASK046_LOCK_HELD'));
-    const application = 'task046_' + randomUUID();
-    const waiter = client();
-    waiter.p.stdin
-      .end(`SET application_name=${quote(application)}; BEGIN; ${authenticated}
+    async function expectBlockedAssignmentDenied(lock, withdrawal) {
+      const blocker = client();
+      blocker.p.stdin.write(`BEGIN; ${lock}; SELECT 'TASK046_LOCK_HELD';\n`);
+      await until(() => blocker.output().includes('TASK046_LOCK_HELD'));
+      const application = 'task046_' + randomUUID();
+      const waiter = client();
+      waiter.p.stdin
+        .end(`SET application_name=${quote(application)}; BEGIN; ${authenticated}
       ${invoke('staff.assign', { ...assignment, halaqaId: second, expectedRevision: 2, requestId: randomUUID() })} COMMIT;`);
-    await until(
-      () =>
-        sql(
-          `SELECT count(*) FROM pg_stat_activity WHERE application_name=${quote(application)} AND cardinality(pg_blocking_pids(pid))>0;`,
-        ) === '1',
+      await until(
+        () =>
+          sql(
+            `SELECT count(*) FROM pg_stat_activity WHERE application_name=${quote(application)} AND cardinality(pg_blocking_pids(pid))>0;`,
+          ) === '1',
+      );
+      blocker.p.stdin.end(`${withdrawal} COMMIT;`);
+      assert.equal((await blocker.done).code, 0);
+      const denied = await waiter.done;
+      assert(denied.code !== 0 && denied.err.includes('42501'));
+    }
+    // Halaqa lifecycle writers may lock only their own scope row.
+    await expectBlockedAssignmentDenied(
+      `UPDATE mamoor_authz.halaqa_scopes SET eligible=false WHERE mosque_id='${mosque}' AND halaqa_id='${second}'`,
+      '',
     );
-    blocker.p.stdin.end(
-      `${authenticated} ${invoke('account.transition', { mosqueId: mosque, subjectId: subject, status: 'suspended', expectedRevision: 1, requestId: randomUUID(), reason: 'Concurrent eligibility withdrawal' })} COMMIT;`,
+    sql(
+      `UPDATE mamoor_authz.halaqa_scopes SET eligible=true WHERE mosque_id='${mosque}' AND halaqa_id='${second}';`,
     );
-    assert.equal((await blocker.done).code, 0);
-    const denied = await waiter.done;
-    assert(denied.code !== 0 && denied.err.includes('42501'));
+    await expectBlockedAssignmentDenied(
+      'UPDATE mamoor_authz.admin_write_guard SET singleton=true WHERE singleton',
+      `${authenticated} ${invoke('account.transition', { mosqueId: mosque, subjectId: subject, status: 'suspended', expectedRevision: 1, requestId: randomUUID(), reason: 'Concurrent eligibility withdrawal' })}`,
+    );
     assert.equal(
       sql(
         `SELECT count(*) FROM mamoor_authz.staff_assignments WHERE mosque_id='${mosque}' AND ended_at IS NULL;`,
@@ -169,6 +179,11 @@ export async function verifyTask046Concurrency({
       DELETE FROM mamoor_authz.mosques WHERE mosque_id='${mosque}';
       DELETE FROM mamoor_authz.mosque_scopes WHERE mosque_id='${mosque}';
       DELETE FROM mamoor_authz.accounts WHERE user_id IN('${actor}','${subject}'); COMMIT;`);
+    assert.equal(
+      sql(`SELECT NOT EXISTS (SELECT FROM mamoor_authz.mosque_scopes WHERE mosque_id='${mosque}')
+        AND NOT EXISTS (SELECT FROM mamoor_authz.accounts WHERE user_id IN ('${actor}','${subject}'));`),
+      't',
+    );
     process.stdout.write('MATI_TASK046_CONCURRENCY_CLEANUP_PASS\n');
   }
 }

@@ -74,7 +74,7 @@ function profile(value, mosqueId, profileId) {
       (a) =>
         uuid.test(a?.assignmentId) &&
         uuid.test(a.halaqaId) &&
-        types.has(a.role) &&
+        a.role === value.type &&
         timestamp(a.effectiveStart) &&
         optionalTimestamp(a.effectiveEnd) &&
         optionalTimestamp(a.endedAt),
@@ -169,6 +169,19 @@ export function createStaffOperations({ makeClient }) {
           : profile(value, data.mosqueId, data.profileId);
       if (
         !projected ||
+        (operation === 'staff.assign' &&
+          (projected.type !== data.role ||
+            !projected.assignments.some(
+              (item) =>
+                item.halaqaId === data.halaqaId.toLowerCase() &&
+                item.endedAt === null &&
+                Date.parse(item.effectiveStart) ===
+                  Date.parse(data.effectiveStart) &&
+                (data.effectiveEnd === undefined
+                  ? item.effectiveEnd === null
+                  : Date.parse(item.effectiveEnd) ===
+                    Date.parse(data.effectiveEnd)),
+            ))) ||
         (operation === 'staff.create' &&
           (projected.subjectId !== data.subjectId.toLowerCase() ||
             projected.type !== data.type))

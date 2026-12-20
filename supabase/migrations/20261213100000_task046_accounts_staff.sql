@@ -74,6 +74,10 @@ CREATE FUNCTION mamoor_authz.ensure_local_membership()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
  IF NEW.mosque_id IS NOT NULL AND EXISTS(SELECT FROM mamoor_authz.mosques WHERE mosque_id=NEW.mosque_id) THEN
+ IF EXISTS(SELECT FROM mamoor_authz.local_memberships l WHERE l.mosque_id=NEW.mosque_id
+ AND l.user_id=NEW.user_id AND l.status<>'active') THEN
+   RAISE EXCEPTION 'inactive membership' USING ERRCODE='42501';
+ END IF;
  INSERT INTO mamoor_authz.local_memberships(mosque_id,user_id) VALUES(NEW.mosque_id,NEW.user_id) ON CONFLICT DO NOTHING;
  END IF;
  RETURN NEW;
@@ -117,6 +121,81 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $$
  AND a.kind='local' AND a.status='active' AND u.email_confirmed_at IS NOT NULL AND NOT u.is_anonymous
  AND u.deleted_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=statement_timestamp()))
 $$;
+
+-- Retain WP-008 for legacy scopes. In managed mosques its public grant
+-- port must not bootstrap a membership or issue profile-free staff access.
+ALTER FUNCTION public.mamoor_change_role_grant(uuid,uuid,text,uuid,uuid,uuid)
+ SET SCHEMA mamoor_authz;
+REVOKE ALL ON FUNCTION mamoor_authz.mamoor_change_role_grant(uuid,uuid,text,uuid,uuid,uuid)
+ FROM PUBLIC,anon,authenticated,service_role;
+CREATE FUNCTION public.mamoor_change_role_grant(
+ context_id uuid, subject_id uuid, grant_role text, target_mosque uuid,
+ target_halaqa uuid, previous_grant uuid DEFAULT NULL
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE result uuid;
+BEGIN
+ -- The original port locks the shared guard and validates caller and scope.
+ result:=mamoor_authz.mamoor_change_role_grant(context_id,subject_id,grant_role,target_mosque,target_halaqa,previous_grant);
+ IF grant_role IN ('teacher','supervisor') AND EXISTS(
+   SELECT FROM mamoor_authz.mosques WHERE mosque_id=target_mosque
+ ) AND NOT EXISTS(
+   SELECT FROM mamoor_authz.staff_profiles p WHERE p.mosque_id=target_mosque
+   AND p.user_id=subject_id AND p.type=grant_role AND p.status='active'
+   AND mamoor_authz.local_subject_eligible(target_mosque,subject_id)
+ ) THEN RAISE EXCEPTION 'role change denied' USING ERRCODE='42501'; END IF;
+ RETURN result;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.mamoor_change_role_grant(uuid,uuid,text,uuid,uuid,uuid)
+ FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.mamoor_change_role_grant(uuid,uuid,text,uuid,uuid,uuid) TO authenticated;
+
+-- A global active flag alone is insufficient evidence of a replacement
+-- administrator. Check actual eligibility after either WP-008 withdrawal.
+CREATE FUNCTION mamoor_authz.require_remaining_admin()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE scope_id uuid;
+BEGIN
+ IF TG_TABLE_NAME='role_grants' THEN scope_id:=OLD.mosque_id; END IF;
+ IF EXISTS(
+   SELECT FROM mamoor_authz.mosques m WHERE m.status='active'
+   AND (m.mosque_id=scope_id OR (scope_id IS NULL AND EXISTS(
+     SELECT FROM mamoor_authz.role_grants g WHERE g.user_id=OLD.user_id
+     AND g.mosque_id=m.mosque_id AND g.role='mosque_admin' AND g.revoked_at IS NULL)))
+   AND NOT EXISTS(
+     SELECT FROM mamoor_authz.role_grants g
+     JOIN LATERAL mamoor_authz.eligible_grants(g.user_id) e ON e.grant_id=g.grant_id
+     WHERE g.mosque_id=m.mosque_id AND g.role='mosque_admin' AND g.revoked_at IS NULL)
+ ) THEN RAISE EXCEPTION 'last active mosque administrator' USING ERRCODE='42501'; END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER task046_admin_revoked AFTER UPDATE OF revoked_at ON mamoor_authz.role_grants
+ FOR EACH ROW WHEN (OLD.role='mosque_admin' AND OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL)
+ EXECUTE FUNCTION mamoor_authz.require_remaining_admin();
+CREATE TRIGGER task046_admin_disabled AFTER UPDATE OF status ON mamoor_authz.accounts
+ FOR EACH ROW WHEN (OLD.status='active' AND NEW.status<>'active')
+ EXECUTE FUNCTION mamoor_authz.require_remaining_admin();
+
+-- Withdrawal via the original role API also closes the assignment. An
+-- explicit staff withdrawal has already closed it and advances revision itself.
+CREATE FUNCTION mamoor_authz.close_revoked_assignment()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+ WITH closed AS (
+   UPDATE mamoor_authz.staff_assignments SET ended_at=NEW.revoked_at
+   WHERE grant_id=NEW.grant_id AND ended_at IS NULL RETURNING profile_id
+ )
+ UPDATE mamoor_authz.staff_profiles p SET revision=p.revision+1 FROM closed c
+ WHERE p.profile_id=c.profile_id AND p.status='active';
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER task046_assignment_revoked AFTER UPDATE OF revoked_at ON mamoor_authz.role_grants
+ FOR EACH ROW WHEN (OLD.role IN ('teacher','supervisor') AND OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL)
+ EXECUTE FUNCTION mamoor_authz.close_revoked_assignment();
+REVOKE ALL ON FUNCTION mamoor_authz.require_remaining_admin(),mamoor_authz.close_revoked_assignment()
+ FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE OR REPLACE FUNCTION mamoor_authz.invite_target_open(i mamoor_authz.managed_invites)
 RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $$
@@ -166,7 +245,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
  'fullName',l.full_name,'phone',l.phone,'preferredLanguage',l.preferred_language,
  'createdAt',l.created_at,'updatedAt',l.updated_at,'lastSuccessfulLogin',u.last_sign_in_at,
  'roles',coalesce((SELECT jsonb_agg(jsonb_build_object('role',g.role,'halaqaId',g.halaqa_id) ORDER BY g.grant_id)
- FROM mamoor_authz.role_grants g WHERE g.user_id=l.user_id AND g.mosque_id=l.mosque_id AND g.revoked_at IS NULL),'[]'::jsonb))
+ FROM mamoor_authz.eligible_grants(l.user_id) g WHERE g.mosque_id=l.mosque_id),'[]'::jsonb))
  FROM mamoor_authz.local_memberships l JOIN auth.users u ON u.id=l.user_id WHERE l.mosque_id=target AND l.user_id=subject
 $$;
 CREATE FUNCTION mamoor_authz.staff_summary(p mamoor_authz.staff_profiles)
@@ -258,7 +337,7 @@ BEGIN
  SELECT * INTO i FROM mamoor_authz.managed_invites WHERE request_id=req;
  IF i.status='eligible' THEN
  INSERT INTO mamoor_authz.local_memberships(mosque_id,user_id,full_name,phone,preferred_language)
- VALUES(target,i.provider_id,btrim(data->>'fullName'),data->>'phone',data->>'preferredLanguage') ON CONFLICT DO NOTHING;
+ VALUES(target,i.provider_id,btrim(data->>'fullName'),data->>'phone',data->>'preferredLanguage');
  END IF;
  ELSIF operation='account.editPersonal' THEN
  subject:=actor;
@@ -351,6 +430,10 @@ BEGIN
  ELSE
  SELECT * INTO p FROM mamoor_authz.staff_profiles WHERE mosque_id=target AND profile_id=(data->>'profileId')::uuid;
  IF NOT FOUND THEN RAISE EXCEPTION 'missing' USING ERRCODE='P0002'; END IF;
+ -- A waiting assignment must see withdrawn authority before a revision
+ -- conflict, including when revocation also advanced the profile revision.
+ IF operation='staff.assign' AND (p.status<>'active' OR NOT mamoor_authz.local_subject_eligible(target,p.user_id))
+ THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  IF p.revision<>(data->>'expectedRevision')::int THEN RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END IF;
  IF p.status='archived' THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  CASE operation
@@ -366,8 +449,8 @@ BEGIN
  END IF;
  WHEN 'staff.assign' THEN
  start_at:=(data->>'effectiveStart')::timestamptz; end_at:=(data->>'effectiveEnd')::timestamptz;
- IF p.status<>'active' OR NOT mamoor_authz.local_subject_eligible(target,p.user_id) OR data->>'role'<>p.type
- OR p.user_id=actor OR NOT EXISTS(SELECT FROM mamoor_authz.halaqa_scopes h WHERE h.mosque_id=target AND h.halaqa_id=(data->>'halaqaId')::uuid AND h.eligible)
+ IF data->>'role'<>p.type
+ OR p.user_id=actor OR NOT EXISTS(SELECT FROM mamoor_authz.halaqa_scopes h WHERE h.mosque_id=target AND h.halaqa_id=(data->>'halaqaId')::uuid AND h.eligible FOR SHARE)
  THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  IF NOT isfinite(start_at) OR (end_at IS NOT NULL AND (NOT isfinite(end_at) OR end_at<=start_at OR end_at<=statement_timestamp()))
  OR data->>'effectiveStart' !~ '(Z|[+-][0-9]{2}:[0-9]{2})$' OR (data ? 'effectiveEnd' AND data->>'effectiveEnd' !~ '(Z|[+-][0-9]{2}:[0-9]{2})$')

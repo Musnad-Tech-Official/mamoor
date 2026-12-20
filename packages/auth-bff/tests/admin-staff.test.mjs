@@ -103,6 +103,7 @@ test('staff replies cannot confirm another tenant, profile, role or malformed as
     { ...profile, revision: 0 },
     { ...profile, assignments: [{ ...assignment, effectiveStart: 'invalid' }] },
     { ...profile, assignments: [{ ...assignment, role: 'mosque_admin' }] },
+    { ...profile, assignments: [{ ...assignment, role: 'supervisor' }] },
   ])
     assert.equal((await adapter({ data })(args)).code, 'unconfirmed');
 });
@@ -224,4 +225,33 @@ test('SQL denial and uncertain writes remain safe errors without provider detail
     ).code,
     'unconfirmed',
   );
+});
+
+test('assignment confirmation requires the requested role, scope and effective period', async () => {
+  const input = {
+    ...args,
+    operation: 'staff.assign',
+    data: {
+      ...args.data,
+      requestId,
+      expectedRevision: 1,
+      halaqaId: assignment.halaqaId,
+      role: 'teacher',
+      effectiveStart: assignment.effectiveStart,
+      reason: 'Synthetic',
+    },
+  };
+  for (const patch of [
+    { halaqaId: randomUUID() },
+    { effectiveStart: '2026-12-14T00:00:00Z' },
+    { effectiveEnd: '2027-01-01T00:00:00Z' },
+    { endedAt: '2026-12-14T00:00:00Z' },
+  ]) {
+    const data = {
+      ...profile,
+      requestId,
+      assignments: [{ ...assignment, ...patch }],
+    };
+    assert.equal((await adapter({ data })(input)).code, 'unconfirmed');
+  }
 });

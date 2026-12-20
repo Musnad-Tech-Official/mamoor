@@ -108,7 +108,9 @@ function account(value, mosqueId, subjectId) {
     !value.roles.every(
       (role) =>
         roleNames.has(role?.role) &&
-        (role.halaqaId === null || uuid.test(role.halaqaId)),
+        (role.role === 'mosque_admin'
+          ? role.halaqaId === null
+          : uuid.test(role.halaqaId)),
     )
   )
     return null;
@@ -205,7 +207,9 @@ export function createAccountOperations({ makeClient, provisionInvite }) {
           value?.mosqueId !== data.mosqueId.toLowerCase() ||
           invite?.email !== data.email.trim().toLowerCase() ||
           !invitationStates.has(invite.status) ||
-          (invite.subjectId !== undefined && !uuid.test(invite.subjectId))
+          (invite.subjectId !== undefined &&
+            (!['eligible', 'activated'].includes(invite.status) ||
+              !uuid.test(invite.subjectId)))
         )
           return error('unconfirmed');
         projected = {

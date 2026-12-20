@@ -114,6 +114,8 @@ test('account reads fail closed on mixed scope, subject, malformed roles and ove
   for (const item of [
     { ...account, mosqueId: randomUUID() },
     { ...account, subjectId: randomUUID() },
+    { ...account, roles: [{ role: 'teacher', halaqaId: null }] },
+    { ...account, roles: [{ role: 'mosque_admin', halaqaId: randomUUID() }] },
     { ...account, roles: [{ role: 'super_admin', halaqaId: null }] },
     { ...account, revision: 0 },
   ]) {
@@ -178,6 +180,8 @@ test('provisioning cannot cross scope, redirect the recipient or confirm a diffe
       invitation: { email: 'other@example.test', status: 'pending' },
     },
     { ...invitation(), invitation: { email, status: 'sending' } },
+    { ...invitation(), invitation: { email, status: 'pending', subjectId } },
+    { ...invitation(), invitation: { email, status: 'delivered', subjectId } },
   ])
     assert.equal((await adapter({ data })(args)).code, 'unconfirmed');
   assert.equal(

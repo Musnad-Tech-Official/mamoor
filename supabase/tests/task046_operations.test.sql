@@ -1,4 +1,4 @@
--- Run-owned MATI provider users only; no provider mutations. Always rolled back.
+-- Run-owned MATI users only. All synthetic changes roll back, including the temporary ban.
 BEGIN;
 CREATE FUNCTION pg_temp.check_that(pass boolean,label text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN IF pass IS DISTINCT FROM true THEN RAISE EXCEPTION 'failed: %',label; END IF; END;
@@ -42,11 +42,17 @@ SELECT pg_temp.check_that(:'provision_result'::jsonb#>>'{invitation,status}'='el
 SELECT pg_temp.check_that(public.mamoor_account_operation(:'ctx','account.provision',:'provision')=:'provision_result'::jsonb,'durable provisioning retry');
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_account_operation(%L,%L,%L)',:'ctx','account.provision',:'provision'::jsonb||'{"reason":"changed"}'),'40001');
 SELECT pg_temp.check_that(public.mamoor_account_operation(:'ctx','account.get',jsonb_build_object('mosqueId',:'target','subjectId',:'subject_user'))->>'status'='active','scoped account membership');
-SELECT public.mamoor_account_operation(:'ctx','account.provision',:'provision'::jsonb||jsonb_build_object('requestId',gen_random_uuid()));
+SELECT pg_temp.expect_error(format('SELECT public.mamoor_account_operation(%L,%L,%L)',:'ctx','account.provision',
+ :'provision'::jsonb||jsonb_build_object('requestId',gen_random_uuid(),'email',lower(:'subject_email'))),'40001');
 RESET ROLE;
 SELECT pg_temp.check_that((SELECT count(*)=1 FROM mamoor_authz.local_memberships WHERE mosque_id=:'target' AND user_id=:'subject_user'),'normalized existing identity no duplicate membership');
+SELECT pg_temp.check_that((SELECT count(*)=1 FROM mamoor_authz.local_admin_requests WHERE operation='account.provision'),'duplicate created no success audit');
+SELECT pg_temp.check_that((SELECT count(*)=1 FROM mamoor_authz.managed_invites WHERE mosque_id=:'target'),'duplicate created no invitation');
 SET LOCAL ROLE authenticated;
+SELECT pg_temp.expect_error(format('SELECT public.mamoor_change_role_grant(%L,%L,%L,%L,%L)',:'ctx',:'subject_user','teacher',:'target',:'halaqa'),'42501');
 SELECT jsonb_build_object('mosqueId',:'target','subjectId',:'subject_user','type','teacher','name','Fixture Teacher','requestId',gen_random_uuid(),'expectedRevision',0) AS create_profile \gset
+SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'ctx','staff.create',
+ :'create_profile'::jsonb||jsonb_build_object('subjectId',:'platform_user')),'42501');
 SELECT public.mamoor_staff_operation(:'ctx','staff.create',:'create_profile') AS profile \gset
 SELECT :'profile'::jsonb->>'profileId' AS profile_id \gset
 SELECT pg_temp.check_that(public.mamoor_staff_operation(:'ctx','staff.create',:'create_profile')=:'profile'::jsonb,'profile retry');
@@ -62,6 +68,13 @@ SELECT jsonb_build_object('mosqueId',:'target','profileId',:'profile_id','halaqa
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'ctx','staff.assign',:'assign_data'::jsonb||jsonb_build_object('halaqaId',:'foreign_halaqa')),'42501');
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'ctx','staff.assign',:'assign_data'::jsonb||'{"role":"supervisor"}'),'42501');
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'ctx','staff.assign',:'assign_data'::jsonb||'{"effectiveEnd":"2025-01-01T00:00:00Z"}'),'22023');
+RESET ROLE;
+UPDATE mamoor_authz.halaqa_scopes SET eligible=false WHERE halaqa_id=:'halaqa';
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'ctx','staff.assign',:'assign_data'),'42501');
+RESET ROLE;
+UPDATE mamoor_authz.halaqa_scopes SET eligible=true WHERE halaqa_id=:'halaqa';
+SET LOCAL ROLE authenticated;
 SELECT public.mamoor_staff_operation(:'ctx','staff.assign',:'assign_data') AS assigned \gset
 SELECT pg_temp.check_that(public.mamoor_staff_operation(:'ctx','staff.assign',:'assign_data')=:'assigned'::jsonb,'assignment retry');
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'ctx','staff.assign',:'assign_data'::jsonb||jsonb_build_object('requestId',gen_random_uuid())),'40001');
@@ -71,10 +84,19 @@ SELECT pg_temp.check_that((SELECT count(*)=1 FROM public.mamoor_authorization_co
 SELECT grant_id AS teacher_ctx FROM public.mamoor_authorization_contexts() \gset
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'teacher_ctx','staff.list',jsonb_build_object('mosqueId',:'target')),'42501');
 SELECT set_config('request.jwt.claims',:'claims',true);
+SAVEPOINT legacy_withdrawal;
+SELECT public.mamoor_change_role_grant(:'ctx',:'subject_user',NULL,:'target',:'halaqa',:'teacher_ctx');
+SELECT pg_temp.check_that(public.mamoor_staff_operation(:'ctx','staff.get',jsonb_build_object('mosqueId',:'target','profileId',:'profile_id'))
+ #>>'{assignments,0,endedAt}' IS NOT NULL,'role withdrawal ends assignment');
+SELECT pg_temp.check_that(jsonb_array_length(public.mamoor_staff_operation(:'ctx','staff.assign',:'assign_data'::jsonb||
+ jsonb_build_object('requestId',gen_random_uuid(),'expectedRevision',3))->'assignments')=2,'explicit reassignment preserves history');
+ROLLBACK TO SAVEPOINT legacy_withdrawal;
 SELECT public.mamoor_staff_operation(:'ctx','staff.assign',:'assign_data'::jsonb||jsonb_build_object('requestId',gen_random_uuid(),'expectedRevision',2,'halaqaId',:'halaqa2','effectiveStart','2099-01-01T00:00:00Z'));
 SELECT set_config('request.jwt.claims',:'subject_claims',true);
 SELECT pg_temp.check_that((SELECT count(*)=1 FROM public.mamoor_authorization_contexts()),'future assignment not yet effective');
 SELECT set_config('request.jwt.claims',:'claims',true);
+SELECT pg_temp.check_that(jsonb_array_length(public.mamoor_account_operation(:'ctx','account.get',
+ jsonb_build_object('mosqueId',:'target','subjectId',:'subject_user'))->'roles')=1,'future role omitted from current authority');
 SELECT jsonb_build_object('mosqueId',:'target','profileId',:'profile_id','requestId',gen_random_uuid(),'expectedRevision',3,'status','suspended','reason','Suspend fixture') AS suspend_profile \gset
 SELECT public.mamoor_staff_operation(:'ctx','staff.transition',:'suspend_profile');
 SELECT set_config('request.jwt.claims',:'subject_claims',true);
@@ -114,7 +136,22 @@ SET LOCAL ROLE authenticated;
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_account_operation(%L,%L,%L)',:'ctx','account.list',jsonb_build_object('mosqueId',:'target')),'42501');
 RESET ROLE;
 ROLLBACK TO SAVEPOINT stale_session;
-UPDATE mamoor_authz.role_grants SET revoked_at=statement_timestamp() WHERE grant_id=:'ctx';
+SELECT set_config('request.jwt.claims',:'sa_claims',true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.expect_error(format('SELECT public.mamoor_change_role_grant(%L,%L,%L,%L,NULL)',:'sa_ctx',:'subject_user','mosque_admin',:'target'),'42501');
+RESET ROLE;
+-- Simulate a previously issued backup grant with an ineligible provider.
+UPDATE mamoor_authz.local_memberships SET status='active' WHERE mosque_id=:'target' AND user_id=:'subject_user';
+INSERT INTO mamoor_authz.role_grants(user_id,role,mosque_id) VALUES(:'subject_user','mosque_admin',:'target');
+SAVEPOINT unavailable_backup;
+UPDATE auth.users SET banned_until=clock_timestamp()+interval '1 day' WHERE id=:'subject_user';
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.expect_error(format('SELECT public.mamoor_change_role_grant(%L,%L,NULL,NULL,NULL,%L)',:'sa_ctx',:'local_user',:'ctx'),'42501');
+SELECT pg_temp.expect_error(format('SELECT public.mamoor_change_account_status(%L,%L,%L)',:'sa_ctx',:'local_user','suspended'),'42501');
+ROLLBACK TO SAVEPOINT unavailable_backup;
+SET LOCAL ROLE authenticated;
+SELECT public.mamoor_change_role_grant(:'sa_ctx',:'local_user',NULL,NULL,NULL,:'ctx');
+SELECT set_config('request.jwt.claims',:'claims',true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_staff_operation(%L,%L,%L)',:'ctx','staff.get',jsonb_build_object('mosqueId',:'target','profileId',:'profile_id')),'42501');
 SELECT pg_temp.expect_error(format('SELECT public.mamoor_account_operation(%L,%L,%L)',:'ctx','account.provision',:'provision'),'42501');
