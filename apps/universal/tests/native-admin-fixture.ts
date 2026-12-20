@@ -21,7 +21,7 @@ export const fixtureScoped: AuthorizationContext = {
   halaqaId: null,
 };
 
-type RecordStatus = 'pending' | 'active';
+type RecordStatus = 'pending' | 'active' | 'suspended';
 type HistoryEvent = {
   from: RecordStatus | null;
   to: RecordStatus;
@@ -137,10 +137,11 @@ export function createNativeAdminFixture() {
     if (data.expectedRevision !== mosque.revision) return rejected('conflict');
     switch (operation) {
       case 'mosque.updateSettings':
-        if (data.timeZone !== 'Asia/Dubai') return rejected('invalid');
+        if (data.timeZone !== (local ? 'Asia/Aden' : 'Asia/Dubai'))
+          return rejected('invalid');
         mosque = {
           ...mosque,
-          timeZone: data.timeZone,
+          timeZone: local ? 'Asia/Aden' : 'Asia/Dubai',
           revision: mosque.revision + 1,
         };
         break;
@@ -172,31 +173,41 @@ export function createNativeAdminFixture() {
           hasActiveAdmin: true,
         };
         break;
-      case 'mosque.transition':
+      case 'mosque.transition': {
+        const from = mosque.status;
+        const to = from === 'active' ? 'suspended' : 'active';
+        const reasons = {
+          pending: 'Device activation',
+          active: 'Device suspension',
+          suspended: 'Device reactivation',
+        };
         if (
           !platform ||
           !mosque.hasActiveAdmin ||
-          mosque.status !== 'pending' ||
-          data.status !== 'active' ||
-          data.reason !== 'Device activation'
+          data.status !== to ||
+          data.reason !== reasons[from] ||
+          (from !== 'pending' && mosque.timeZone !== 'Asia/Aden')
         )
           return rejected('invalid');
         mosque = {
           ...mosque,
           revision: mosque.revision + 1,
-          status: 'active',
+          status: to,
           history: [
             ...mosque.history,
             {
-              from: 'pending',
-              to: 'active',
-              at: '2026-12-01T00:01:00.000Z',
+              from,
+              to,
+              at: new Date(
+                Date.UTC(2026, 11, 1, 0, mosque.revision),
+              ).toISOString(),
               reason: data.reason,
               revision: mosque.revision + 1,
             },
           ],
         };
         break;
+      }
       default:
         return rejected('forbidden');
     }

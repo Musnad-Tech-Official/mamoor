@@ -174,8 +174,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
-          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b15c11ff5c62102400665575b81f69e0a274c049
+          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 973fc52d81b0a5c4076c13660f2b35fe0dab906d
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 57b5c47a9d6bd306c2c1477508affe574bf47466
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = c441482099a82e7e835815890c2e2647398cf833
           unset EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
           test ! -e apps/universal/.env.local
@@ -626,8 +626,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/auth-ui.yaml)" = cd371880ebd15d0969a58794e38bd1384f42dd90
           test "$(git rev-parse HEAD:apps/universal/tests/native-ui-probe.tsx.txt)" = 4b5308966fd4d64751a70532e16642aca22322b8
-          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 3c236094d923abbe6359bca049e08abf9ef29383
-          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = b15c11ff5c62102400665575b81f69e0a274c049
+          test "$(git rev-parse HEAD:apps/universal/tests/native-admin-fixture.ts)" = 973fc52d81b0a5c4076c13660f2b35fe0dab906d
+          test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-ui.yaml)" = 57b5c47a9d6bd306c2c1477508affe574bf47466
           test "$(git rev-parse HEAD:apps/universal/tests/maestro/admin-dismiss-keyboard.yaml)" = c441482099a82e7e835815890c2e2647398cf833
           test ! -e apps/universal/ios
           test ! -e apps/universal/.env.local

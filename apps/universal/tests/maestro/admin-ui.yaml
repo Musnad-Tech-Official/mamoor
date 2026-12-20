@@ -431,4 +431,237 @@ appId: ${APP_ID}
     id: mosque-invite
 - assertNotVisible:
     id: mosque-open-11111111-1111-4111-8111-111111111009
+
+# Save as the assigned administrator and read back under the platform role.
+- scrollUntilVisible:
+    element:
+      id: mosque-settings
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-settings
+- scrollUntilVisible:
+    element:
+      id: mosque-form-timeZone
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-form-timeZone
+- eraseText: 10
+- inputText: 'Asia/Aden'
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - pressKey: Enter
+      - waitForAnimationToEnd
+      - scrollUntilVisible:
+          element:
+            text: '^Mosque administration$'
+          direction: UP
+          timeout: 12000
+          visibilityPercentage: 100
+      - scrollUntilVisible:
+          element:
+            id: mosque-form-timeZone
+          direction: DOWN
+          timeout: 12000
+          visibilityPercentage: 100
+- assertVisible:
+    id: mosque-form-timeZone
+    text: '^Asia/Aden$'
+- scrollUntilVisible:
+    element:
+      id: mosque-form-submit
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-form-submit
+- scrollUntilVisible:
+    element:
+      text: '^Changes saved\.$'
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- scrollUntilVisible:
+    element:
+      text: '^Time zone Asia/Aden$'
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+
+- scrollUntilVisible:
+    element:
+      text: '^Change mosque or role$'
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    text: '^Change mosque or role$'
+- assertVisible:
+    text: '^Platform administration$'
+- scrollUntilVisible:
+    element:
+      id: mosques-open
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosques-open
+- scrollUntilVisible:
+    element:
+      id: mosque-open-11111111-1111-4111-8111-111111111009
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-open-11111111-1111-4111-8111-111111111009
+- scrollUntilVisible:
+    element:
+      text: '^Time zone Asia/Aden$'
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+
+# Confirm both transitions and check the scoped setting survived.
+- scrollUntilVisible:
+    element:
+      id: mosque-transition-suspended
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- assertVisible:
+    id: mosque-transition-suspended
+    enabled: true
+- tapOn:
+    id: mosque-transition-suspended
+- scrollUntilVisible:
+    element:
+      id: mosque-form-reason
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-form-reason
+- inputText: 'Device suspension'
+- runFlow:
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-reason
+- assertVisible:
+    id: mosque-form-reason
+    text: '^Device suspension$'
+- scrollUntilVisible:
+    element:
+      id: mosque-form-submit
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-form-submit
+- scrollUntilVisible:
+    element:
+      text: '^Confirm$'
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    text: '^Confirm$'
+- scrollUntilVisible:
+    element:
+      text: '^Mosque lifecycle status updated\.$'
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- assertVisible:
+    text: '^Suspended$'
+
+- scrollUntilVisible:
+    element:
+      id: mosque-transition-active
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- assertVisible:
+    id: mosque-transition-active
+    enabled: true
+- tapOn:
+    id: mosque-transition-active
+- scrollUntilVisible:
+    element:
+      id: mosque-form-reason
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-form-reason
+- inputText: 'Device reactivation'
+- runFlow:
+    file: admin-dismiss-keyboard.yaml
+    env:
+      FIELD_ID: mosque-form-reason
+- assertVisible:
+    id: mosque-form-reason
+    text: '^Device reactivation$'
+- scrollUntilVisible:
+    element:
+      id: mosque-form-submit
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    id: mosque-form-submit
+- scrollUntilVisible:
+    element:
+      text: '^Confirm$'
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    text: '^Confirm$'
+- scrollUntilVisible:
+    element:
+      text: '^Mosque lifecycle status updated\.$'
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- assertVisible:
+    text: '^Active$'
+
+- scrollUntilVisible:
+    element:
+      text: '^Change mosque or role$'
+    direction: UP
+    timeout: 12000
+    visibilityPercentage: 100
+- tapOn:
+    text: '^Change mosque or role$'
+- assertVisible:
+    text: '^Mosque administration$'
+- scrollUntilVisible:
+    element:
+      text: '^Selected mosque$'
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- scrollUntilVisible:
+    element:
+      text: '^Time zone Asia/Aden$'
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
+- scrollUntilVisible:
+    element:
+      id: mosque-settings
+    direction: DOWN
+    timeout: 12000
+    visibilityPercentage: 100
 - stopApp
