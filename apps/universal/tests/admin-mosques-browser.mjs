@@ -215,6 +215,8 @@ try {
   await absent('Manage mosques');
   await click('Platform context');
   await click('Manage mosques');
+  await visible('The service is unavailable. Try again.');
+  await click('Try again');
   await visible('No mosques match these filters.');
   await click('Create mosque');
   await click('Create mosque');
@@ -286,17 +288,21 @@ try {
 
   await click('Platform context');
   await click('Manage mosques');
-  await until('wide table', () =>
-    evaluate(() => Boolean(document.querySelector('[role=table]'))),
-  );
-  await viewport(375);
-  await until('narrow list', () =>
-    evaluate(
-      () =>
-        Boolean(document.querySelector('[role=list]')) &&
-        !document.querySelector('[role=table]'),
-    ),
-  );
+  // Cross the compact breakpoint in both directions while keeping the list.
+  for (const width of [1280, 767, 768, 375]) {
+    await viewport(width);
+    await until('mosque results at ' + width, () =>
+      evaluate((width) => {
+        const table = document.querySelector('[role=table]');
+        const list = document.querySelector('[role=list]');
+        return (
+          window.innerWidth === width &&
+          (width < 768 ? Boolean(list) && !table : Boolean(table)) &&
+          document.documentElement.scrollWidth <= width
+        );
+      }, width),
+    );
+  }
   await fill('Search by mosque name', 'no match');
   await click('Search');
   await visible('No mosques match these filters.');

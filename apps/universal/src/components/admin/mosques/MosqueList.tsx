@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
 import {
   Button,
   Card,
@@ -7,6 +7,8 @@ import {
   Feedback,
   Input,
   Pagination,
+  RecordList,
+  UiText,
   Select,
   useUi,
 } from '@mamoor/ui/components';
@@ -48,6 +50,7 @@ export function MosqueList({
 }) {
   const { locale } = useUi();
   const copy = mosqueCopy(locale);
+  const { width } = useWindowDimensions();
   const [filter, setFilter] = useState(query.filters);
   const [attempt, setAttempt] = useState(0);
   const [receipt, setReceipt] = useState<{
@@ -101,12 +104,21 @@ export function MosqueList({
     }
   }
 
+  const openButton = (row: MosqueSummary) => (
+    <Button
+      testID={'mosque-open-' + row.mosqueId}
+      label={copy.open + ' — ' + row.name}
+      variant="secondary"
+      onPress={() => onOpen(row.mosqueId)}
+    />
+  );
+  const location = (row: MosqueSummary) => row.city + ' · ' + row.country;
   const columns = [
     { key: 'name', label: copy.name, render: (row: MosqueSummary) => row.name },
     {
       key: 'location',
       label: copy.city + ' / ' + copy.country,
-      render: (row: MosqueSummary) => row.city + ' · ' + row.country,
+      render: location,
     },
     {
       key: 'status',
@@ -116,14 +128,7 @@ export function MosqueList({
     {
       key: 'actions',
       label: copy.actions,
-      render: (row: MosqueSummary) => (
-        <Button
-          testID={'mosque-open-' + row.mosqueId}
-          label={copy.open + ' — ' + row.name}
-          variant="secondary"
-          onPress={() => onOpen(row.mosqueId)}
-        />
-      ),
+      render: openButton,
     },
   ];
 
@@ -196,12 +201,26 @@ export function MosqueList({
       ) : (
         <>
           {result.data.items.length ? (
-            <DataTable
-              label={copy.mosques}
-              rows={result.data.items}
-              rowKey={(row) => row.mosqueId}
-              columns={columns}
-            />
+            Platform.OS === 'web' && width < 768 ? (
+              <RecordList label={copy.mosques}>
+                {result.data.items.map((row) => (
+                  <View key={row.mosqueId} role="listitem">
+                    <Card title={row.name}>
+                      <UiText>{location(row)}</UiText>
+                      <MosqueBadge status={row.status} />
+                      {openButton(row)}
+                    </Card>
+                  </View>
+                ))}
+              </RecordList>
+            ) : (
+              <DataTable
+                label={copy.mosques}
+                rows={result.data.items}
+                rowKey={(row) => row.mosqueId}
+                columns={columns}
+              />
+            )
           ) : (
             <Feedback state="empty" message={copy.empty} />
           )}

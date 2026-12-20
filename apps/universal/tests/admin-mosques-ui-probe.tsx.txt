@@ -26,11 +26,16 @@ let mosque: MosqueDetail | null = null;
 let inviteRequestId: unknown = null;
 let deliveredReads = 0;
 let firstSettingsUpdate = true;
+let firstListRead = true;
 
 const transport: AdminTransport = async ({ operation, contextId, data }) => {
   const scoped = contextId === local.id;
   if (scoped && mosque?.status !== 'active')
     return { kind: 'error', code: 'forbidden' };
+  if (operation === 'mosque.list' && firstListRead) {
+    firstListRead = false;
+    throw new Error('Simulated interruption while loading the mosque list');
+  }
   if (operation === 'mosque.list')
     return {
       kind: 'ok',
